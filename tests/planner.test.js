@@ -187,3 +187,9 @@ test('ciclo UGC: grabar vie-dom, editar lun-mar, subir lun-jue con tope diario',
   const pres = days.findIndex((d) => plan.days[d]['producer-day']);
   assert.ok(![0, 1, 4, 5].includes(pres), `jornada en ${pres}`);
 });
+
+test('trello: etiqueta Referencia tiene su categoría', async () => {
+  const T = await import('../js/trello.js');
+  assert.equal(T.classify({ name: 'mirá a Victor Heras', desc: 'gancho viral', labels: ['Referencia'] }), 'referencia');
+  assert.equal(T.classify({ name: 'gancho viral reto', desc: '', labels: [] }), 'viralidad');
+});

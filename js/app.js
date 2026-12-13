@@ -644,7 +644,7 @@ function viewGuiones() {
     })
     .join('');
   if (!shown.length) html += `<p class="muted">No hay guiones en esta categoría.</p>`;
-  html += `<p class="note">Para que la separación sea exacta, ponele a cada tarjeta una etiqueta en Trello: <b>Seguidores</b>, <b>Viralidad</b>, <b>Autoridad</b> o <b>UGC</b>. Sin etiqueta, la adivino por las palabras.</p>`;
+  html += `<p class="note">Para que la separación sea exacta, ponele a cada tarjeta una etiqueta en Trello: <b>Seguidores</b>, <b>Viralidad</b>, <b>Autoridad</b>, <b>UGC</b> o <b>Referencia</b> (ideas de otros creadores y notas). Sin etiqueta, la adivino por las palabras.</p>`;
   return html;
 }
 

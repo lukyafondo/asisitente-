@@ -78,6 +78,8 @@ export const CATEGORIES = [
     kw: ['autoridad', 'estudiar', 'aprendi', 'como lo hice', 'tips', 'consejo', 'sabias que', 'informativo'],
   },
   { id: 'ugc', name: 'UGC', color: '#FFD23F', kw: ['ugc', 'marca', 'producto', 'publicidad'] },
+  // Solo por etiqueta: ideas de otros creadores, notas y recordatorios (no son guiones).
+  { id: 'referencia', name: 'Referencia', color: '#6B7280', kw: [] },
 ];
 export const OTHER = { id: 'otros', name: 'Sin clasificar', color: '#9CA3AF' };
 

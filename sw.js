@@ -1,5 +1,5 @@
 // Permite abrir la app sin internet. Siempre intenta traer la versión nueva primero.
-const CACHE = 'asistente-v4';
+const CACHE = 'asistente-v5';
 const ASSETS = [
   './', './index.html', './manifest.webmanifest', './css/styles.css',
   './js/app.js', './js/util.js', './js/store.js', './js/planner.js', './js/scheduler.js', './js/trello.js', './js/calendar.js',
