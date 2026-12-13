@@ -336,3 +336,18 @@ input[type='date'], input[type='time'] { min-width: 0; }
 .vir.v-baja { background: rgba(34, 211, 238, 0.15); color: var(--cyan); }
 .pill-off { background: var(--line); color: var(--muted); }
 .sec small { font: 500 13px 'Inter', sans-serif; }
+
+/* meta semanal */
+.ok-t { color: var(--lime); }
+.big-win { background: linear-gradient(135deg, rgba(184, 255, 60, 0.2), rgba(34, 211, 238, 0.12)); font-size: 15px; }
+.weekprog { padding: 8px 16px 14px; }
+.wp { --c: var(--pink); padding: 10px 0 2px; }
+.wp + .wp { border-top: 1px solid var(--line); }
+.wp-top { display: flex; align-items: center; gap: 10px; }
+.wp-top b { flex: 1; font-size: 14.5px; }
+.wp-top span { color: var(--muted); font-size: 13px; font-weight: 600; }
+.wp.ok .wp-top span { color: var(--lime); }
+.wp .bar { margin: 6px 0 8px; height: 6px; }
+.wp .bar i { background: var(--c); }
+.wp.ok .bar i { background: var(--lime); }
+.round.mini-plus { width: 32px; height: 32px; font-size: 18px; background: var(--c); border-color: var(--c); color: #111; font-weight: 800; }

@@ -115,11 +115,16 @@ function viewHoy() {
   const week = U.mondayOf(d);
   const plan = S.plans[week];
   const items = P.itemMap(S, week);
-  const entries = plan?.days?.[d] || {};
-  const rows = Object.entries(entries)
-    .filter(([k, q]) => q > 0 && items[k])
-    .map(([k, q]) => ({ it: items[k], planned: q, done: P.doneOn(S, d, k) }))
+  const entries = P.effectivePlan(S, week, d)?.[d] || {};
+  const doneToday = S.progress[d] || {};
+  const prog = plan ? P.weekProgress(S, week) : [];
+  const weekDoneOf = Object.fromEntries(prog.map((p) => [p.item.key, p]));
+  const keys = new Set([...Object.keys(entries).filter((k) => entries[k] > 0), ...Object.keys(doneToday).filter((k) => doneToday[k] > 0)]);
+  const rows = [...keys]
+    .filter((k) => items[k])
+    .map((k) => ({ it: items[k], planned: entries[k] || 0, done: P.doneOn(S, d, k), week: weekDoneOf[k] }))
     .sort((a, b) => a.it.priority - b.it.priority);
+  const weekComplete = prog.length > 0 && prog.every((p) => p.complete);
 
   const totalMin = rows.reduce((s, r) => s + r.planned * r.it.perUnit, 0);
   const doneMin = rows.reduce((s, r) => s + Math.min(r.done, r.planned) * r.it.perUnit, 0);
@@ -137,7 +142,7 @@ function viewHoy() {
     <span class="pill">${U.dayLabel(d)}</span>
     <h2>${greet}${name ? `, ${esc(name)}` : ''}</h2>
     <p class="hero-sum">${
-      summary ? `Hoy te tocan <b>${esc(summary)}</b>.` : plan ? 'Hoy no tenés trabajo planificado. Descansá o adelantá.' : 'Todavía no organizaste esta semana.'
+      summary ? `Para hoy: <b>${esc(summary)}</b>.` : plan ? 'Hoy no tenés trabajo planificado. Descansá o adelantá.' : 'Todavía no organizaste esta semana.'
     }</p>
     <div class="hero-stats">
       <div class="ring" style="--p:${pct}"><span>${pct}%</span></div>
@@ -149,6 +154,12 @@ function viewHoy() {
   if (U.dow(d) === 0) {
     html += `<div class="banner lime"><div><b>Es domingo:</b> cargá tu semana que viene.</div>
       <button class="btn small dark" data-action="go-week" data-week="${nextWeek}" data-tab="cargar">${S.plans[nextWeek] ? 'Ver' : 'Cargar'}</button></div>`;
+  }
+  if (weekComplete) {
+    const extra = prog.filter((p) => p.extra > 0);
+    html += `<div class="banner lime big-win"><div><b>¡Completaste la semana!</b> Todo lo que hagas ahora es extra${
+      extra.length ? `: ${extra.map((p) => `+${unitLabel(p.item, p.extra) || p.extra} ${esc(p.item.short)}`).join(', ')}` : ''
+    }.</div></div>`;
   }
   if (!plan) {
     html += `<div class="empty"><p>Organizo tus metas fijas (UGC, ${esc(S.personal.name)}, productor) y tus tareas en los días que te quedan.</p>
@@ -168,6 +179,21 @@ function viewHoy() {
 
   if (rows.length) {
     html += `<h3 class="sec">Para hoy</h3>` + rows.map(taskRow).join('');
+  } else if (plan && !weekComplete) {
+    html += `<p class="note">Hoy no te toca nada: adelantaste o es tu día libre. Si querés sumar, usá los + de abajo.</p>`;
+  }
+
+  if (prog.length) {
+    html += `<h3 class="sec">Meta de la semana</h3><div class="card weekprog">${prog
+      .map(
+        (p) => `<div class="wp ${p.complete ? 'ok' : ''}" style="--c:${p.item.color}">
+          <div class="wp-top"><b>${esc(p.item.short)}</b><span>${p.done}/${p.goal}${p.item.unit === 'h' ? ' h' : ''}${
+          p.complete ? (p.extra ? ` · +${p.extra} extra` : ' · ✓') : ''
+        }</span>
+          <button class="round mini-plus" data-action="inc" data-key="${p.item.key}" aria-label="Sumar uno a ${esc(p.item.short)}">+</button></div>
+          <div class="bar"><i style="width:${Math.min(100, p.goal ? (p.done / p.goal) * 100 : 0)}%"></i></div></div>`,
+      )
+      .join('')}<small class="muted">La meta es semanal: si un día hacés de más, los días siguientes te piden menos.</small></div>`;
   }
 
   html += `<h3 class="sec">Agenda de hoy</h3>`;
@@ -177,18 +203,21 @@ function viewHoy() {
   return html;
 }
 
-function taskRow({ it, planned, done }) {
+function taskRow({ it, planned, done, week }) {
   const left = Math.max(0, planned - done);
-  const pctItem = Math.min(100, Math.round((done / planned) * 100));
-  const perPay = it.pay && it.qty ? it.pay / it.qty : 0;
+  const pctItem = planned ? Math.min(100, Math.round((done / planned) * 100)) : 100;
+  const ahead = done - planned;
+  const perPay = it.unit && it.pay && it.qty ? it.pay / it.qty : 0;
   const timing = S.timer && S.timer.key === it.key;
-  const progressTxt = it.unit ? `${done}/${planned} ${it.unit}` : done >= 1 ? 'Hecha' : 'Pendiente';
+  const progressTxt = it.unit ? (planned ? `${done}/${planned} ${it.unit}` : `${done} ${it.unit} hoy`) : done >= 1 ? 'Hecha' : 'Pendiente';
   return `
   <article class="task ${left === 0 ? 'is-done' : ''}" style="--c:${it.color}">
     <div class="task-head">
       <div>
         <div class="task-title">${esc(it.title)} <span class="prio p${it.priority}">${P.PRIORITY[it.priority]}</span></div>
-        <div class="task-meta">${progressTxt} · ${left ? `faltan ${fmtMin(left * it.perUnit)}` : '¡Listo!'}${
+        <div class="task-meta">${progressTxt} · ${
+          week?.complete ? `<b class="ok-t">semana completa${week.extra ? ` (+${week.extra} extra)` : ''}</b>` : left ? `faltan ${fmtMin(left * it.perUnit)}` : ahead > 0 ? `<b class="ok-t">adelantaste ${ahead}</b>` : '¡Listo!'
+        }${
           perPay ? ` · ≈ ${money(perPay)} c/u` : ''
         }</div>
       </div>
@@ -252,9 +281,10 @@ function viewSemana() {
   if (plan.overflowMin > 0)
     html += `<div class="banner red"><div>No te alcanzan las horas: te faltan <b>${fmtMin(plan.overflowMin)}</b>. Bajá metas, prioridades o sumá horas en Ajustes.</div></div>`;
 
+  const eff = P.effectivePlan(S, week, t);
   for (const d of U.weekDays(week)) {
     const cap = P.capacityFor(S, d);
-    const entries = Object.entries(plan.days[d] || {}).filter(([k, q]) => q > 0 && items[k]);
+    const entries = Object.entries(eff[d] || {}).filter(([k, q]) => q > 0 && items[k]);
     const load = entries.reduce((s, [k, q]) => s + q * items[k].perUnit, 0);
     const evs = P.eventsOn(S, d);
     const w = cap ? Math.min(100, (load / cap) * 100) : load ? 100 : 0;

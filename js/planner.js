@@ -2,7 +2,7 @@
 
 import { schedule } from './scheduler.js';
 import { est } from './store.js';
-import { weekDays, dow, slug, mondayOf } from './util.js';
+import { weekDays, dow, slug, mondayOf, today } from './util.js';
 
 export const PRIORITY = { 1: 'Alta', 2: 'Media', 3: 'Baja' };
 
@@ -211,7 +211,39 @@ export function planWeek(S, week, fromDate) {
   return S.plans[week];
 }
 
-/** Lo que estaba planeado para días ya pasados y no se hizo. */
+/**
+ * Plan "efectivo": la meta es SEMANAL. Lo que adelantaste se descuenta de los días que
+ * vienen (se liberan primero los últimos días de la semana). Los días pasados quedan
+ * como estaban planeados.
+ */
+export function effectivePlan(S, week, now = today()) {
+  const plan = S.plans[week];
+  if (!plan) return null;
+  const days = weekDays(week);
+  const items = itemMap(S, week);
+  const out = {};
+  for (const d of days) out[d] = d < now ? { ...(plan.days[d] || {}) } : {};
+  for (const [key, it] of Object.entries(items)) {
+    let rem = Math.max(0, it.qty - days.filter((d) => d < now).reduce((s, d) => s + doneOn(S, d, key), 0));
+    for (const d of days) {
+      if (d < now) continue;
+      const target = Math.min(plan.days[d]?.[key] || 0, rem);
+      if (target > 0) out[d][key] = target;
+      rem = Math.max(0, rem - (d === now ? Math.max(target, doneOn(S, d, key)) : target));
+    }
+  }
+  return out;
+}
+
+/** Avance semanal de cada meta: hecho / meta. */
+export function weekProgress(S, week) {
+  return buildItems(S, week).map((it) => {
+    const done = doneInWeek(S, week, it.key);
+    return { item: it, done, goal: it.qty, complete: done >= it.qty, extra: Math.max(0, done - it.qty) };
+  });
+}
+
+/** Lo planeado para días ya pasados que todavía no hiciste (lo que adelantaste hoy también cuenta). */
 export function behindFor(S, week, todayStr) {
   const plan = S.plans[week];
   if (!plan) return [];
@@ -219,13 +251,12 @@ export function behindFor(S, week, todayStr) {
   const out = [];
   for (const key of Object.keys(items)) {
     let planned = 0;
-    let done = 0;
     for (const d of weekDays(week)) {
       if (d >= todayStr) break;
       planned += plan.days[d]?.[key] || 0;
-      done += doneOn(S, d, key);
     }
-    if (planned - done > 0) out.push({ item: items[key], missing: planned - done });
+    const missing = planned - doneInWeek(S, week, key);
+    if (missing > 0) out.push({ item: items[key], missing });
   }
   return out;
 }
@@ -238,9 +269,9 @@ export function weekMoney(S, week) {
 }
 
 /** Dinero que corresponde a lo planeado para un día (proporcional a la cantidad). */
-export function dayMoney(S, date) {
+export function dayMoney(S, date, now = today()) {
   const week = mondayOf(date);
-  const plan = S.plans[week]?.days?.[date] || {};
+  const plan = effectivePlan(S, week, now)?.[date] || {};
   const items = itemMap(S, week);
   let total = 0;
   for (const [key, qty] of Object.entries(plan)) {
@@ -251,9 +282,9 @@ export function dayMoney(S, date) {
 }
 
 /** Resumen en una frase: "10 videos UGC, 5 de Luky a Fondo y 2 h con Productor". */
-export function daySummary(S, date) {
+export function daySummary(S, date, now = today()) {
   const week = mondayOf(date);
-  const plan = S.plans[week]?.days?.[date] || {};
+  const plan = effectivePlan(S, week, now)?.[date] || {};
   const items = itemMap(S, week);
   let ugc = 0;
   const parts = [];

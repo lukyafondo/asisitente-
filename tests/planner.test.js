@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schedule } from '../js/scheduler.js';
 import { defaults, learnFrom, est, newBrand, applyConfig } from '../js/store.js';
-import { planWeek, buildItems, weekMoney, daySummary, behindFor, dayMoney, brandPay, producerWeekly, capacityFor } from '../js/planner.js';
+import { planWeek, buildItems, effectivePlan, weekProgress, weekMoney, daySummary, behindFor, dayMoney, brandPay, producerWeekly, capacityFor } from '../js/planner.js';
 import { weekDays, dow } from '../js/util.js';
 
 const WEEK = '2026-12-14'; // lunes
@@ -129,4 +129,41 @@ test('resumen del día y atrasos', () => {
   assert.match(txt, /Luky a Fondo/);
   const behind = behindFor(S, WEEK, days[2]);
   assert.ok(behind.length > 0);
+});
+
+test('meta semanal: si un día hacés 15, los siguientes piden menos y no quedás atrasado', () => {
+  const S = base();
+  const plan = planWeek(S, WEEK, WEEK);
+  const mon = days[0];
+  const tue = days[1];
+  const planned = (d) => plan.days[d].personal || 0;
+  S.progress[mon] = { personal: 15 };
+  const eff = effectivePlan(S, WEEK, tue);
+  const rest = days.slice(1).reduce((s, d) => s + (eff[d].personal || 0), 0);
+  assert.equal(rest, 20); // 35 - 15
+  // se liberan los últimos días, no los primeros
+  assert.equal(eff[tue].personal || 0, Math.min(planned(tue), 20));
+  assert.equal(behindFor(S, WEEK, tue).filter((b) => b.item.key === 'personal').length, 0);
+});
+
+test('meta semanal cumplida: no pide nada más y cuenta el extra', () => {
+  const S = base();
+  planWeek(S, WEEK, WEEK);
+  S.progress[days[0]] = { personal: 20 };
+  S.progress[days[1]] = { personal: 18 };
+  const eff = effectivePlan(S, WEEK, days[2]);
+  assert.equal(days.slice(2).reduce((s, d) => s + (eff[d].personal || 0), 0), 0);
+  const p = weekProgress(S, WEEK).find((x) => x.item.key === 'personal');
+  assert.equal(p.complete, true);
+  assert.equal(p.extra, 3);
+  // domingo sin grabar no cuenta como atraso
+  assert.equal(behindFor(S, WEEK, days[6]).filter((b) => b.item.key === 'personal').length, 0);
+});
+
+test('hacer de más HOY ya descuenta de mañana', () => {
+  const S = base();
+  planWeek(S, WEEK, WEEK);
+  S.progress[days[0]] = { personal: 15 };
+  const eff = effectivePlan(S, WEEK, days[0]);
+  assert.equal(days.slice(1).reduce((s, d) => s + (eff[d].personal || 0), 0), 20);
 });
