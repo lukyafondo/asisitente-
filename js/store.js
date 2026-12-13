@@ -14,27 +14,25 @@ export function defaults() {
       wakeTime: '07:00',
       currency: 'US$',
       // horas de trabajo disponibles por día de la semana (0 = domingo)
-      hoursPerDay: { 0: 0, 1: 8, 2: 8, 3: 8, 4: 8, 5: 8, 6: 5 },
+      hoursPerDay: { 0: 6, 1: 6, 2: 6, 3: 6, 4: 6, 5: 6, 6: 6 },
     },
-    brands: [1, 2, 3].map((n, i) => ({
-      id: uid(),
-      name: `Marca ${n}`,
-      color: BRAND_COLORS[i],
-      videosPerWeek: 15,
-      minPay: 0, // pago mínimo asegurado por semana
-      variableEst: 0, // variable estimado por visitas, por semana
-      minPerVideo: 20,
-      priority: 1,
-    })),
+    brands: [1, 2, 3].map((n, i) => newBrand({ name: `Marca ${n}`, color: BRAND_COLORS[i] })),
     personal: {
       name: 'Luky a Fondo',
-      videosPerWeek: 25,
+      videosPerWeek: 35,
       minPerVideo: 30,
       priority: 2,
       followers: { current: 0, goal: 0, deadline: '' },
       followersHistory: [],
     },
-    producer: { name: 'Productor', hoursPerWeek: 10, pay: 0, priority: 2 },
+    producer: {
+      name: 'Productor',
+      hoursPerWeek: 3, // horas desde casa, repartidas en la semana
+      presencialHours: 6, // jornada presencial (va entera en un solo día)
+      presencialDow: -1, // día fijo de la jornada (0 = domingo) o -1 = que lo elija la app
+      payMonthly: 0,
+      priority: 1,
+    },
     tasks: [], // tareas sueltas de una semana
     events: [], // reuniones y recordatorios con día y hora
     plans: {}, // lunes -> { days: { fecha: { key: cantidad } }, overflowMin, overflowKeys, stale }
@@ -44,6 +42,45 @@ export function defaults() {
     timer: null, // { key, date, start }
     trello: { key: '', token: '', boardId: '', boardName: '', lists: [], cache: null },
   };
+}
+
+/** Marca UGC con su contrato. Pago fijo: payAmount cada payEvery videos (1 = por video). */
+export function newBrand(over = {}) {
+  return {
+    id: uid(),
+    name: 'Nueva marca',
+    color: BRAND_COLORS[0],
+    active: true,
+    videosPerWeek: 10,
+    payAmount: 0,
+    payEvery: 1,
+    maxPaid: 0, // máximo de videos que te pagan por semana (0 = sin máximo)
+    cpm: 0, // dólares cada 1000 reproducciones
+    viewsPerVideo: 0, // reproducciones que estimás por video
+    virality: 'media',
+    contractNotes: '',
+    contractUrl: '',
+    minPerVideo: 20,
+    priority: 1,
+    ...over,
+  };
+}
+
+/** Pasa datos guardados con versiones anteriores al formato actual. */
+function normalize(S) {
+  S.brands = (S.brands || []).map((b) => {
+    if ('minPay' in b && !('payAmount' in b)) {
+      b = { ...b, payAmount: b.minPay, payEvery: Math.max(1, +b.videosPerWeek || 1) };
+      delete b.minPay;
+      delete b.variableEst;
+    }
+    return newBrand(b);
+  });
+  if ('pay' in S.producer) {
+    if (!S.producer.payMonthly) S.producer.payMonthly = Math.round(((+S.producer.pay || 0) * 52) / 12);
+    delete S.producer.pay;
+  }
+  return S;
 }
 
 function merge(base, saved) {
@@ -58,7 +95,7 @@ function merge(base, saved) {
 export function load() {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) return merge(defaults(), JSON.parse(raw));
+    if (raw) return normalize(merge(defaults(), JSON.parse(raw)));
   } catch (e) {
     console.error('No pude leer los datos guardados', e);
   }
@@ -72,7 +109,17 @@ export function save(S) {
 export function importData(text) {
   const data = JSON.parse(text);
   if (!data || typeof data !== 'object' || !data.settings) throw new Error('El archivo no es una copia de la app');
-  return merge(defaults(), data);
+  return normalize(merge(defaults(), data));
+}
+
+/** Aplica una configuración inicial (marcas, metas, productor, horas) sin tocar tu progreso. */
+export function applyConfig(S, cfg) {
+  if (cfg.settings) Object.assign(S.settings, cfg.settings);
+  if (cfg.personal) Object.assign(S.personal, cfg.personal);
+  if (cfg.producer) Object.assign(S.producer, cfg.producer);
+  if (Array.isArray(cfg.brands)) S.brands = cfg.brands.map((b, i) => newBrand({ color: BRAND_COLORS[i % BRAND_COLORS.length], ...b }));
+  for (const plan of Object.values(S.plans)) plan.stale = true;
+  return normalize(S);
 }
 
 /** Minutos por unidad: lo aprendido de tus registros, o el valor que cargaste. */

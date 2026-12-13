@@ -33,7 +33,7 @@ body {
   min-height: 100vh;
 }
 a { color: var(--cyan); }
-button, input, select { font: inherit; color: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 :focus-visible { outline: 2px solid var(--lime); outline-offset: 2px; }
 
@@ -244,11 +244,12 @@ h2, h3 { font-family: var(--display); letter-spacing: -0.01em; }
 .field { display: flex; flex-direction: column; gap: 5px; margin: 10px 0; flex: 1; min-width: 0; }
 .field > span { font-size: 12.5px; color: var(--muted); font-weight: 600; }
 .field small { color: var(--muted); font-size: 12px; }
-input, select {
+input, select, textarea {
   width: 100%; min-height: 46px; padding: 11px 13px; border-radius: 13px;
   border: 1.5px solid var(--line); background: var(--bg2); font-size: 16px; outline: none;
 }
-input:focus, select:focus { border-color: var(--violet); box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.25); }
+textarea { resize: vertical; min-height: 80px; line-height: 1.4; }
+input:focus, select:focus, textarea:focus { border-color: var(--violet); box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.25); }
 input[type='date'], input[type='time'] { min-width: 0; }
 .row { display: flex; gap: 10px; }
 .row .btn { flex: 1; }
@@ -263,7 +264,10 @@ input[type='date'], input[type='time'] { min-width: 0; }
 .li.pick span { color: var(--pink); font-size: 22px; }
 
 /* metas */
-.mrow { --c: var(--pink); display: grid; grid-template-columns: 12px 1.2fr 0.9fr 1fr 1fr; gap: 8px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13.5px; }
+.mrow { --c: var(--pink); display: grid; grid-template-columns: 12px 1.3fr 1fr 0.9fr; gap: 8px; align-items: center; padding: 9px 0; border-top: 1px solid var(--line); font-size: 13.5px; }
+.mrow > div { min-width: 0; }
+.mrow small { display: block; color: var(--muted); font-size: 11.5px; font-weight: 500; }
+.small { font-size: 12px; }
 .mrow.head { border: 0; color: var(--muted); font-size: 11.5px; padding-bottom: 2px; }
 .mrow b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mrow .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--c); box-shadow: 0 0 10px var(--c); }
@@ -311,3 +315,24 @@ input[type='date'], input[type='time'] { min-width: 0; }
   opacity: 0; pointer-events: none; transition: 0.25s; max-width: 90vw; text-align: center; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
 }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+/* marcas y contratos */
+.card h4 { margin: 18px 0 2px; font: 700 14px var(--display); color: var(--c); text-transform: uppercase; letter-spacing: 0.06em; }
+.brandcard { border-top: 3px solid var(--c); }
+.brandcard.off { opacity: 0.55; border-top-color: var(--line); }
+.brandcard.editing { box-shadow: 0 0 0 1px var(--c), 0 10px 30px rgba(0, 0, 0, 0.3); }
+.brandcard .card-top h3 { margin-bottom: 10px; }
+.contract { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.contract > div { background: var(--bg2); border-radius: 12px; padding: 9px 10px; }
+.contract small { display: block; color: var(--muted); font-size: 11px; }
+.contract b { font: 700 17px var(--display); }
+.terms { margin: 12px 0 4px; font-size: 14px; }
+.terms.notes { color: var(--muted); white-space: pre-line; margin-top: 4px; }
+.brand-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.danger-t { color: var(--red) !important; }
+.vir, .pill-off { font-size: 11px; font-weight: 800; padding: 4px 9px; border-radius: 99px; margin-bottom: 10px; white-space: nowrap; }
+.vir.v-alta { background: var(--pink); color: #111; }
+.vir.v-media { background: rgba(255, 210, 63, 0.18); color: var(--yellow); }
+.vir.v-baja { background: rgba(34, 211, 238, 0.15); color: var(--cyan); }
+.pill-off { background: var(--line); color: var(--muted); }
+.sec small { font: 500 13px 'Inter', sans-serif; }

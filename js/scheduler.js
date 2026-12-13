@@ -3,6 +3,7 @@
 // items: [{ key, qty, perUnit, priority (1 alta, 2 media, 3 baja), divisible, due? }]
 //   - divisible: se reparte de a una unidad (un video, una hora).
 //   - no divisible: va entero a un solo día (qty = 1, perUnit = minutos totales).
+//   - day: día fijo (ej. la jornada presencial), si está dentro del rango.
 // capacity: { 'YYYY-MM-DD': minutos libres ese día }
 //
 // Estrategia: primero lo más prioritario y con fecha límite más cercana. Cada unidad
@@ -23,7 +24,11 @@ export function schedule({ days, capacity, items }) {
   const pool = working.length ? working : days;
 
   const sorted = [...items].sort(
+    // Primero lo que tiene día fijo, después los bloques enteros (necesitan un día con
+    // lugar) y al final lo que se reparte de a una unidad, que rellena los huecos.
     (a, b) =>
+      !!b.day - !!a.day ||
+      !!a.divisible - !!b.divisible ||
       a.priority - b.priority ||
       dueOrder(a).localeCompare(dueOrder(b)) ||
       b.qty * b.perUnit - a.qty * a.perUnit,
@@ -32,7 +37,7 @@ export function schedule({ days, capacity, items }) {
   for (const it of sorted) {
     const units = it.divisible ? Math.round(it.qty) : 1;
     const unitMin = it.perUnit;
-    let allowed = pool.filter((d) => !it.due || d <= it.due);
+    let allowed = it.day && days.includes(it.day) ? [it.day] : pool.filter((d) => !it.due || d <= it.due);
     if (!allowed.length) allowed = [pool[0]]; // la fecha límite ya pasó: lo antes posible
     for (let u = 0; u < units; u++) {
       let best = allowed[0];

@@ -6,16 +6,48 @@ import { weekDays, dow, slug, mondayOf } from './util.js';
 
 export const PRIORITY = { 1: 'Alta', 2: 'Media', 3: 'Baja' };
 
-export function variableFor(S, week, brand) {
-  const v = S.money[week]?.[brand.id]?.variable;
-  return v === undefined || v === null || v === '' ? +brand.variableEst || 0 : +v;
+export const VIRALITY = { alta: 'Alta', media: 'Media', baja: 'Baja' };
+
+/** Reproducciones de la semana: las reales que cargaste, o el estimado de la marca. */
+export function viewsFor(S, week, b) {
+  const v = S.money[week]?.[b.id]?.views;
+  return v === undefined || v === null || v === '' ? (+b.viewsPerVideo || 0) * (+b.videosPerWeek || 0) : +v;
 }
+export const hasRealViews = (S, week, b) => {
+  const v = S.money[week]?.[b.id]?.views;
+  return !(v === undefined || v === null || v === '');
+};
+
+/** Lo que paga una marca según su contrato: fijo (por video o por bloque, con tope) + variable por reproducciones. */
+export function brandPay(b, videos, views) {
+  const paid = +b.maxPaid > 0 ? Math.min(videos, +b.maxPaid) : videos;
+  const every = Math.max(1, Math.round(+b.payEvery || 1));
+  const fixed = Math.floor(paid / every) * (+b.payAmount || 0);
+  const variable = ((+b.cpm || 0) * (+views || 0)) / 1000;
+  return { fixed, variable, total: fixed + variable };
+}
+
+export const brandWeekPay = (S, week, b) => brandPay(b, +b.videosPerWeek || 0, viewsFor(S, week, b));
+
+/** Texto corto del contrato: "US$ 50 cada 10 videos · + US$ 1 cada 1.000 repr." */
+export function contractText(b, cur = 'US$') {
+  const m = (n) => `${cur} ${(+n || 0).toLocaleString('es-AR')}`;
+  const every = Math.max(1, Math.round(+b.payEvery || 1));
+  const parts = [];
+  if (+b.payAmount) parts.push(every === 1 ? `${m(b.payAmount)} por video` : `${m(b.payAmount)} cada ${every} videos`);
+  if (+b.maxPaid) parts.push(`máximo ${b.maxPaid} videos pagos`);
+  if (+b.cpm) parts.push(`+ ${m(b.cpm)} cada 1.000 reproducciones`);
+  return parts.join(' · ') || 'Sin pago cargado';
+}
+
+export const producerWeekly = (S) => ((+S.producer.payMonthly || 0) * 12) / 52;
 
 /** Todo el trabajo de una semana: metas fijas + tareas sueltas. */
 export function buildItems(S, week) {
   const items = [];
-  for (const b of S.brands) {
+  for (const b of S.brands.filter((b) => b.active !== false)) {
     const key = 'ugc:' + b.id;
+    const pay = brandWeekPay(S, week, b);
     items.push({
       key,
       learnKey: key,
@@ -28,8 +60,8 @@ export function buildItems(S, week) {
       perUnit: est(S, key, b.minPerVideo),
       priority: +b.priority || 1,
       divisible: true,
-      pay: (+b.minPay || 0) + variableFor(S, week, b),
-      payMin: +b.minPay || 0,
+      pay: pay.total,
+      payMin: pay.fixed,
     });
   }
   const P = S.personal;
@@ -49,21 +81,44 @@ export function buildItems(S, week) {
     payMin: 0,
   });
   const pr = S.producer;
+  const home = Math.round(+pr.hoursPerWeek || 0);
+  const pres = +pr.presencialHours || 0;
+  const weekly = producerWeekly(S);
+  const share = (h) => (home + pres ? (weekly * h) / (home + pres) : 0);
   items.push({
     key: 'producer',
     learnKey: null,
     kind: 'producer',
-    title: pr.name || 'Productor',
+    title: `${pr.name || 'Productor'} (desde casa)`,
     short: pr.name || 'Productor',
     color: '#22D3EE',
-    qty: Math.round(+pr.hoursPerWeek || 0),
+    qty: home,
     unit: 'h',
     perUnit: 60,
-    priority: +pr.priority || 2,
+    priority: +pr.priority || 1,
     divisible: true,
-    pay: +pr.pay || 0,
-    payMin: +pr.pay || 0,
+    pay: share(home),
+    payMin: share(home),
   });
+  if (pres > 0) {
+    const dowFixed = +pr.presencialDow;
+    items.push({
+      key: 'producer-day',
+      learnKey: null,
+      kind: 'producer',
+      title: `${pr.name || 'Productor'}: jornada presencial (${pres} h)`,
+      short: `Jornada ${pr.name || 'Productor'}`,
+      color: '#22D3EE',
+      qty: 1,
+      unit: '',
+      perUnit: pres * 60,
+      priority: +pr.priority || 1,
+      divisible: false,
+      pay: share(pres),
+      payMin: share(pres),
+      day: dowFixed >= 0 ? weekDays(week).find((d) => dow(d) === dowFixed) : null,
+    });
+  }
   for (const t of S.tasks.filter((t) => t.week === week)) {
     const qty = Math.round(+t.qty || 0);
     const learnKey = 'tarea:' + slug(t.title);
@@ -208,6 +263,7 @@ export function daySummary(S, date) {
     if (!it || !qty) continue;
     if (it.kind === 'ugc') ugc += qty;
     else if (it.kind === 'personal') tail.unshift(`${qty} de ${it.short}`);
+    else if (it.key === 'producer-day') tail.unshift(`jornada presencial con ${S.producer.name || 'el productor'}`);
     else if (it.kind === 'producer') tail.push(`${qty} h con ${it.short}`);
   }
   const tasks = Object.keys(plan).filter((k) => k.startsWith('task:') && items[k] && plan[k] > 0).length;

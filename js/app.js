@@ -1,5 +1,5 @@
 import * as U from './util.js';
-import { load, save, importData, learnFrom, markStale, defaults, BRAND_COLORS } from './store.js';
+import { load, save, importData, applyConfig, newBrand, learnFrom, markStale, defaults, BRAND_COLORS } from './store.js';
 import * as P from './planner.js';
 import * as T from './trello.js';
 import * as C from './calendar.js';
@@ -13,7 +13,24 @@ const defaultWeek = () => {
   return U.dow(t) === 0 ? U.addDays(U.mondayOf(t), 7) : U.mondayOf(t);
 };
 
-const ui = { tab: 'hoy', week: defaultWeek(), cat: 'todos', loading: false, error: '', boards: null, modal: null };
+const ui = { tab: 'hoy', week: defaultWeek(), cat: 'todos', loading: false, error: '', boards: null, modal: null, editBrand: null };
+
+// Link de configuración inicial: ...#config=<datos>. Carga marcas, metas y horas.
+if (location.hash.startsWith('#config=')) {
+  try {
+    const b64 = location.hash.slice(8).replace(/-/g, '+').replace(/_/g, '/');
+    const cfg = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))));
+    const names = (cfg.brands || []).map((b) => b.name).join(', ');
+    if (confirm(`¿Cargar esta configuración?\n\nMarcas: ${names || '—'}\n\nReemplaza tus marcas, metas y horas. Tu progreso no se toca.`)) {
+      applyConfig(S, cfg);
+      save(S);
+      ui.tab = 'metas';
+    }
+  } catch (e) {
+    console.error('Configuración inválida', e);
+  }
+  history.replaceState(null, '', location.pathname + location.search);
+}
 
 // Token de Trello que vuelve en la dirección después de autorizar.
 if (location.hash.startsWith('#token=')) {
@@ -84,7 +101,7 @@ const weekSwitcher = () => `
     <button class="icon-btn" data-action="week" data-d="7" aria-label="Semana siguiente">›</button>
   </div>`;
 
-const unitLabel = (it, qty) => (it.unit === 'h' ? `${qty} h` : it.unit ? `${qty} ${it.unit}` : '');
+const unitLabel = (it, qty) => (it.unit === 'h' ? `${qty} h` : it.unit ? `${qty} ${qty === 1 && it.unit === 'videos' ? 'video' : it.unit}` : '');
 
 function learnInfo(learnKey, base) {
   const l = S.learn[learnKey];
@@ -335,6 +352,7 @@ function viewCargar() {
 function viewMetas() {
   const week = ui.week;
   const m = P.weekMoney(S, week);
+  const cur = S.settings.currency;
   const f = S.personal.followers;
   const fPct = f.goal > 0 ? Math.min(100, Math.round((f.current / f.goal) * 100)) : 0;
   let pace = '';
@@ -343,17 +361,24 @@ function viewMetas() {
     pace = `Necesitás <b>+${Math.ceil((f.goal - f.current) / weeks).toLocaleString('es-AR')}</b> seguidores por semana (${weeks} semanas).`;
   } else if (f.goal && f.current >= f.goal) pace = '¡Meta cumplida! Poné una nueva.';
 
-  const brandMoney = S.brands
+  const active = S.brands.filter((b) => b.active !== false);
+  const brandMoney = active
     .map((b) => {
-      const variable = P.variableFor(S, week, b);
-      return `<div class="mrow" style="--c:${b.color}"><span class="dot"></span><b>${esc(b.name)}</b>
-      <span>${money(b.minPay)}</span>
-      <label class="mini"><input type="number" inputmode="decimal" data-num data-bind="money.${week}.${b.id}.variable" value="${esc(
-        S.money[week]?.[b.id]?.variable ?? '',
-      )}" placeholder="${esc(b.variableEst || 0)}"></label>
-      <span class="tot">${money((+b.minPay || 0) + variable)}</span></div>`;
+      const pay = P.brandWeekPay(S, week, b);
+      const real = P.hasRealViews(S, week, b);
+      return `<div class="mrow" style="--c:${b.color}"><span class="dot"></span>
+      <div><b>${esc(b.name)}</b><small>${b.videosPerWeek} videos · fijo ${money(pay.fixed)}</small></div>
+      ${
+        +b.cpm
+          ? `<label class="mini"><input type="number" inputmode="numeric" min="0" data-num data-bind="money.${week}.${b.id}.views" value="${esc(
+              S.money[week]?.[b.id]?.views ?? '',
+            )}" placeholder="${esc(((+b.viewsPerVideo || 0) * (+b.videosPerWeek || 0)).toLocaleString('es-AR'))}" aria-label="Reproducciones de la semana de ${esc(b.name)}"></label>`
+          : `<span class="muted small">sin variable</span>`
+      }
+      <div class="tot">${money(pay.total)}${+b.cpm ? `<small>+${money(pay.variable)} ${real ? 'real' : 'est.'}</small>` : ''}</div></div>`;
     })
     .join('');
+  const prodPay = P.producerWeekly(S);
   const taskPay = m.items.filter((i) => i.kind === 'task').reduce((s, i) => s + i.pay, 0);
 
   return `${weekSwitcher()}
@@ -363,11 +388,34 @@ function viewMetas() {
       <div><small>Mínimo asegurado</small><b>${money(m.minimum)}</b></div>
       <div class="hot"><small>Esperado</small><b>${money(m.expected)}</b></div>
     </div>
-    <div class="mrow head"><span></span><span>Marca</span><span>Mínimo</span><span>Variable</span><span>Total</span></div>
+    <p class="note">Al mes ≈ <b>${money((m.expected * 52) / 12)}</b> si todas las semanas son así.</p>
+    <div class="mrow head"><span></span><span>Marca</span><span>Reproducciones</span><span>Total</span></div>
     ${brandMoney}
-    ${S.producer.pay ? `<div class="mrow" style="--c:#22D3EE"><span class="dot"></span><b>${esc(S.producer.name)}</b><span></span><span></span><span class="tot">${money(S.producer.pay)}</span></div>` : ''}
-    ${taskPay ? `<div class="mrow" style="--c:#FF7A1A"><span class="dot"></span><b>Tareas</b><span></span><span></span><span class="tot">${money(taskPay)}</span></div>` : ''}
-    <small class="muted">El variable de esta semana lo cambiás cuando sepas las visitas reales. Vacío = uso tu estimado de cada marca.</small>
+    ${
+      prodPay
+        ? `<div class="mrow" style="--c:#22D3EE"><span class="dot"></span><div><b>${esc(S.producer.name)}</b><small>${money(
+            S.producer.payMonthly,
+          )} por mes</small></div><span></span><div class="tot">${money(prodPay)}</div></div>`
+        : ''
+    }
+    ${taskPay ? `<div class="mrow" style="--c:#FF7A1A"><span class="dot"></span><div><b>Tareas</b></div><span></span><div class="tot">${money(taskPay)}</div></div>` : ''}
+    <small class="muted">Cuando sepas las reproducciones reales de la semana, cargalas y recalculo el variable. Vacío = uso tu estimado.</small>
+  </section>
+
+  <h3 class="sec">Marcas UGC <small class="muted">(${active.length} activas)</small></h3>
+  ${S.brands.map((b, i) => (ui.editBrand === b.id ? brandEdit(b, i) : brandView(b, i, cur))).join('')}
+  <button class="btn outline wide" data-action="add-brand">+ Agregar marca</button>
+
+  <section class="card" style="--c:#B8FF3C">
+    <h3 class="tag">Marca personal</h3>
+    ${field('Nombre', 'personal.name')}
+    <div class="row">${field('Videos por semana', 'personal.videosPerWeek', { type: 'number', numeric: true })}${field(
+      'Min. por video',
+      'personal.minPerVideo',
+      { type: 'number', numeric: true },
+    )}</div>
+    <small class="muted">${learnInfo('personal', S.personal.minPerVideo)}</small>
+    ${prioSelect('personal.priority')}
   </section>
 
   <section class="card">
@@ -383,25 +431,61 @@ function viewMetas() {
     ${field('Fecha para llegar', 'personal.followers.deadline', { type: 'date' })}
   </section>
 
-  <section class="card" style="--c:#B8FF3C">
-    <h3 class="tag">Marca personal</h3>
-    ${field('Nombre', 'personal.name')}
-    <div class="row">${field('Videos por semana', 'personal.videosPerWeek', { type: 'number', numeric: true })}${field(
-      'Min. por video',
-      'personal.minPerVideo',
-      { type: 'number', numeric: true },
+  <section class="card" style="--c:#22D3EE">
+    <h3 class="tag">${esc(S.producer.name)}</h3>
+    ${field('Nombre', 'producer.name')}
+    <div class="row">${field('Horas desde casa (semana)', 'producer.hoursPerWeek', { type: 'number', numeric: true })}${field(
+      'Jornada presencial (h)',
+      'producer.presencialHours',
+      { type: 'number', numeric: true, hint: '0 = no hay' },
     )}</div>
-    <small class="muted">${learnInfo('personal', S.personal.minPerVideo)}</small>
-    ${prioSelect('personal.priority')}
-  </section>
+    <label class="field"><span>Día de la jornada presencial</span><select data-bind="producer.presencialDow" data-num>
+      <option value="-1" ${+S.producer.presencialDow < 0 ? 'selected' : ''}>Que la app elija el mejor día</option>
+      ${[1, 2, 3, 4, 5, 6, 0].map((d) => `<option value="${d}" ${+S.producer.presencialDow === d ? 'selected' : ''}>${U.DAY_NAMES[d]}</option>`).join('')}
+    </select></label>
+    <div class="row">${field(`Pago mensual (${esc(cur)})`, 'producer.payMonthly', { type: 'number', numeric: true, hint: `≈ ${money(prodPay)} por semana` })}${prioSelect(
+      'producer.priority',
+    )}</div>
+  </section>`;
+}
 
-  <h3 class="sec">Marcas UGC</h3>
-  ${S.brands
-    .map(
-      (b, i) => `<section class="card" style="--c:${b.color}">
-    <div class="card-top"><button class="swatch" data-action="brand-color" data-i="${i}" aria-label="Cambiar color"></button>
+function brandStats(b) {
+  const pay = P.brandPay(b, +b.videosPerWeek || 0, (+b.viewsPerVideo || 0) * (+b.videosPerWeek || 0));
+  const per = +b.videosPerWeek ? pay.total / +b.videosPerWeek : 0;
+  const mins = P.buildItems(S, ui.week).find((i) => i.key === 'ugc:' + b.id)?.perUnit ?? +b.minPerVideo;
+  const perHour = mins ? (per * 60) / mins : 0;
+  return { pay, per, perHour, mins };
+}
+
+function brandView(b, i, cur) {
+  const st = brandStats(b);
+  const off = b.active === false;
+  return `<section class="card brandcard ${off ? 'off' : ''}" style="--c:${b.color}">
+    <div class="card-top">
       <h3 class="tag">${esc(b.name)}</h3>
-      <button class="icon-btn danger" data-action="del-brand" data-i="${i}" aria-label="Borrar marca">${icon('trash')}</button></div>
+      ${off ? '<span class="pill-off">Pausada</span>' : `<span class="vir v-${esc(b.virality)}">Viralidad ${P.VIRALITY[b.virality] || 'Media'}</span>`}
+    </div>
+    <div class="contract">
+      <div><small>Videos por semana</small><b>${b.videosPerWeek}</b></div>
+      <div><small>Rinde por video</small><b>${money(st.per)}</b></div>
+      <div><small>Rinde por hora</small><b>${money(st.perHour)}</b></div>
+    </div>
+    <p class="terms"><b>Contrato:</b> ${esc(P.contractText(b, cur))}</p>
+    ${b.contractNotes ? `<p class="terms notes">${esc(b.contractNotes)}</p>` : ''}
+    <p class="muted small">Estimado con ${(+b.viewsPerVideo || 0).toLocaleString('es-AR')} reproducciones por video y ${Math.round(st.mins)} min por video.</p>
+    <div class="brand-actions">
+      ${b.contractUrl ? `<a class="chip-btn" href="${esc(b.contractUrl)}" target="_blank" rel="noopener">Ver contrato ›</a>` : ''}
+      <button class="chip-btn" data-action="brand-edit" data-id="${b.id}">Editar</button>
+      <button class="chip-btn" data-action="brand-toggle" data-i="${i}">${off ? 'Reactivar' : 'Pausar'}</button>
+      <button class="chip-btn ghost danger-t" data-action="del-brand" data-i="${i}">Borrar</button>
+    </div>
+  </section>`;
+}
+
+function brandEdit(b, i) {
+  const vir = b.virality || 'media';
+  return `<section class="card brandcard editing" style="--c:${b.color}">
+    <div class="card-top"><button class="swatch" data-action="brand-color" data-i="${i}" aria-label="Cambiar color"></button><h3>Editar marca</h3></div>
     ${field('Nombre', `brands.${i}.name`)}
     <div class="row">${field('Videos por semana', `brands.${i}.videosPerWeek`, { type: 'number', numeric: true })}${field(
       'Min. por video',
@@ -409,26 +493,27 @@ function viewMetas() {
       { type: 'number', numeric: true },
     )}</div>
     <small class="muted">${learnInfo('ugc:' + b.id, b.minPerVideo)}</small>
-    <div class="row">${field('Pago mínimo semanal', `brands.${i}.minPay`, { type: 'number', numeric: true })}${field(
-      'Variable estimado',
-      `brands.${i}.variableEst`,
-      { type: 'number', numeric: true },
+    <h4>Contrato</h4>
+    <div class="row">${field('Te pagan (US$)', `brands.${i}.payAmount`, { type: 'number', numeric: true })}${field('cada cuántos videos', `brands.${i}.payEvery`, {
+      type: 'number',
+      numeric: true,
+      hint: '1 = por video',
+    })}</div>
+    <div class="row">${field('Máximo de videos pagos', `brands.${i}.maxPaid`, { type: 'number', numeric: true, hint: '0 = sin máximo' })}${field(
+      'US$ cada 1.000 reproducciones',
+      `brands.${i}.cpm`,
+      { type: 'number', numeric: true, hint: '0 = sin variable' },
     )}</div>
+    <div class="row">${field('Reproducciones por video (estimado)', `brands.${i}.viewsPerVideo`, { type: 'number', numeric: true })}
+      <label class="field"><span>Viralidad</span><select data-bind="brands.${i}.virality">${Object.entries(P.VIRALITY)
+        .map(([k, v]) => `<option value="${k}" ${k === vir ? 'selected' : ''}>${v}</option>`)
+        .join('')}</select></label></div>
+    <label class="field"><span>Notas del contrato</span><textarea data-bind="brands.${i}.contractNotes" rows="3" placeholder="Condiciones, fechas de pago, contacto…">${esc(
+      b.contractNotes,
+    )}</textarea></label>
+    ${field('Link al contrato (Drive, PDF, mail…)', `brands.${i}.contractUrl`, { type: 'url', placeholder: 'https://' })}
     ${prioSelect(`brands.${i}.priority`)}
-  </section>`,
-    )
-    .join('')}
-  <button class="btn outline wide" data-action="add-brand">+ Agregar marca</button>
-
-  <section class="card" style="--c:#22D3EE">
-    <h3 class="tag">${esc(S.producer.name)}</h3>
-    ${field('Nombre', 'producer.name')}
-    <div class="row">${field('Horas por semana', 'producer.hoursPerWeek', { type: 'number', numeric: true })}${field(
-      'Pago semanal',
-      'producer.pay',
-      { type: 'number', numeric: true },
-    )}</div>
-    ${prioSelect('producer.priority')}
+    <button class="btn primary wide" data-action="brand-done">Listo</button>
   </section>`;
 }
 
@@ -778,23 +863,33 @@ document.addEventListener('click', async (e) => {
       download(`agenda-${ui.week}.ics`, C.buildIcs(evs), 'text/calendar');
       break;
     }
-    case 'add-brand':
-      S.brands.push({
-        id: U.uid(),
-        name: `Marca ${S.brands.length + 1}`,
-        color: BRAND_COLORS[S.brands.length % BRAND_COLORS.length],
-        videosPerWeek: 15,
-        minPay: 0,
-        variableEst: 0,
-        minPerVideo: 20,
-        priority: 1,
-      });
+    case 'add-brand': {
+      const nb = newBrand({ color: BRAND_COLORS[S.brands.length % BRAND_COLORS.length] });
+      S.brands.push(nb);
+      ui.editBrand = nb.id;
       markStale(S, U.mondayOf(t));
       commit();
       break;
+    }
+    case 'brand-edit':
+      ui.editBrand = b.dataset.id;
+      render();
+      break;
+    case 'brand-done':
+      ui.editBrand = null;
+      render();
+      break;
+    case 'brand-toggle': {
+      const br = S.brands[+b.dataset.i];
+      br.active = br.active === false;
+      markStale(S, U.mondayOf(t));
+      commit();
+      toast(br.active ? `${br.name} activa otra vez` : `${br.name} pausada: no entra en el plan`);
+      break;
+    }
     case 'del-brand': {
       const br = S.brands[+b.dataset.i];
-      if (br && confirm(`¿Borrar la marca ${br.name}?`)) {
+      if (br && confirm(`¿Borrar la marca ${br.name} y su contrato? Si solo dejás de trabajar un tiempo, mejor pausala.`)) {
         S.brands.splice(+b.dataset.i, 1);
         markStale(S, U.mondayOf(t));
         commit();
@@ -919,7 +1014,7 @@ document.addEventListener('change', async (e) => {
   if (mBrand) delete S.learn['ugc:' + S.brands[+mBrand[1]].id];
   if (path === 'personal.minPerVideo') delete S.learn.personal;
   if (path === 'personal.followers.current') S.personal.followersHistory.push({ date: U.today(), value: v });
-  if (/^(brands\.\d+\.(videosPerWeek|minPerVideo|priority)|personal\.(videosPerWeek|minPerVideo|priority)|producer\.(hoursPerWeek|priority)|settings\.hoursPerDay)/.test(path))
+  if (/^(brands\.\d+\.(videosPerWeek|minPerVideo|priority|active)|personal\.(videosPerWeek|minPerVideo|priority)|producer\.(hoursPerWeek|presencialHours|presencialDow|priority)|settings\.hoursPerDay)/.test(path))
     markStale(S, U.mondayOf(U.today()));
   if (path === 'trello.key' || path === 'trello.token') {
     Object.assign(S.trello, { boardId: '', boardName: '', cache: null });

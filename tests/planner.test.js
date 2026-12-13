@@ -1,16 +1,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schedule } from '../js/scheduler.js';
-import { defaults, learnFrom, est } from '../js/store.js';
-import { planWeek, buildItems, weekMoney, daySummary, behindFor, dayMoney } from '../js/planner.js';
-import { weekDays } from '../js/util.js';
+import { defaults, learnFrom, est, newBrand, applyConfig } from '../js/store.js';
+import { planWeek, buildItems, weekMoney, daySummary, behindFor, dayMoney, brandPay, producerWeekly, capacityFor } from '../js/planner.js';
+import { weekDays, dow } from '../js/util.js';
 
 const WEEK = '2026-12-14'; // lunes
 const days = weekDays(WEEK);
 
+const WIN = { name: 'Win', videosPerWeek: 10, payAmount: 50, payEvery: 10, cpm: 1, viewsPerVideo: 20000, virality: 'alta' };
+const KEET = { name: 'Keet', videosPerWeek: 10, payAmount: 10, payEvery: 1, maxPaid: 10, cpm: 1, viewsPerVideo: 5000 };
+const KORA = { name: 'Kora', videosPerWeek: 10, payAmount: 50, payEvery: 10 };
+
 function base() {
   const S = defaults();
-  S.brands.forEach((b, i) => Object.assign(b, { name: ['Alfa', 'Beta', 'Gama'][i], minPay: 300, variableEst: 100 }));
+  applyConfig(S, { brands: [WIN, KEET, KORA], producer: { payMonthly: 800 } });
   return S;
 }
 
@@ -45,8 +49,9 @@ test('el plan de la semana cubre todas las metas', () => {
     const total = days.reduce((s, d) => s + (plan.days[d][it.key] || 0), 0);
     assert.equal(total, it.qty, it.title);
   }
-  // domingo con 0 horas: sin trabajo
-  assert.deepEqual(plan.days[days[6]], {});
+  // la jornada presencial ocupa un día entero de 6 h
+  const presDay = days.find((d) => plan.days[d]['producer-day']);
+  assert.deepEqual(Object.keys(plan.days[presDay]), ['producer-day']);
 });
 
 test('reorganizar a mitad de semana conserva lo hecho y reparte lo que falta', () => {
@@ -61,22 +66,49 @@ test('reorganizar a mitad de semana conserva lo hecho y reparte lo que falta', (
   const pastPlanned = (plan.days[days[0]][key] || 0) + (plan.days[days[1]][key] || 0);
   // lo que queda desde el miércoles = 15 - 3 hechos, más los 2 ya hechos hoy
   const fromWed = days.slice(2).reduce((s, d) => s + (plan.days[d][key] || 0), 0);
-  assert.equal(fromWed, 15 - 3 + 2);
-  assert.ok(total >= 15 && pastPlanned > 0);
+  assert.equal(fromWed, 10 - 3 + 2);
+  assert.ok(total >= 10 && pastPlanned > 0);
 });
 
-test('dinero: mínimo, variable y override semanal', () => {
+test('contratos: por bloque, por video con tope y variable por reproducciones', () => {
+  assert.deepEqual(brandPay(newBrand(WIN), 10, 200000), { fixed: 50, variable: 200, total: 250 });
+  assert.equal(brandPay(newBrand(WIN), 9, 0).fixed, 0); // bloque de 10 incompleto
+  assert.equal(brandPay(newBrand(KEET), 12, 0).fixed, 100); // máximo 10 pagos
+  assert.equal(brandPay(newBrand(KORA), 10, 999999).total, 50); // sin variable
+});
+
+test('dinero de la semana y override de reproducciones reales', () => {
   const S = base();
-  S.producer.pay = 200;
+  const prod = producerWeekly(S);
+  assert.ok(Math.abs(prod - (800 * 12) / 52) < 1e-9);
   let m = weekMoney(S, WEEK);
-  assert.equal(m.minimum, 300 * 3 + 200);
-  assert.equal(m.expected, 400 * 3 + 200);
-  S.money[WEEK] = { [S.brands[0].id]: { variable: 500 } };
+  assert.ok(Math.abs(m.minimum - (50 + 100 + 50 + prod)) < 1e-6);
+  assert.ok(Math.abs(m.expected - (50 + 200 + 100 + 50 + 50 + prod)) < 1e-6);
+  S.money[WEEK] = { [S.brands[0].id]: { views: 1000000 } };
   m = weekMoney(S, WEEK);
-  assert.equal(m.expected, 300 + 500 + 400 * 2 + 200);
+  assert.ok(Math.abs(m.expected - (50 + 1000 + 100 + 50 + 50 + prod)) < 1e-6);
   planWeek(S, WEEK, WEEK);
   const sum = days.reduce((s, d) => s + dayMoney(S, d), 0);
   assert.ok(Math.abs(sum - m.expected) < 0.01);
+});
+
+test('marca pausada no entra al plan ni al dinero', () => {
+  const S = base();
+  S.brands[2].active = false;
+  assert.ok(!buildItems(S, WEEK).some((i) => i.short === 'Kora'));
+});
+
+test('jornada presencial entera en el día fijo y semana real entra en 6 h por día', () => {
+  const S = base();
+  S.producer.presencialDow = 3; // miércoles
+  const plan = planWeek(S, WEEK, WEEK);
+  const wed = days.find((d) => dow(d) === 3);
+  assert.equal(plan.days[wed]['producer-day'], 1);
+  assert.equal(days.filter((d) => plan.days[d]['producer-day']).length, 1);
+  assert.equal(plan.overflowMin, 0);
+  // 35 videos personales repartidos
+  assert.equal(days.reduce((s, d) => s + (plan.days[d].personal || 0), 0), 35);
+  assert.equal(capacityFor(S, wed), 360);
 });
 
 test('aprende el tiempo real', () => {
@@ -91,8 +123,8 @@ test('aprende el tiempo real', () => {
 
 test('resumen del día y atrasos', () => {
   const S = base();
-  planWeek(S, WEEK, WEEK);
-  const txt = daySummary(S, days[0]);
+  const plan0 = planWeek(S, WEEK, WEEK);
+  const txt = daySummary(S, days.find((d) => !plan0.days[d]['producer-day']));
   assert.match(txt, /videos UGC/);
   assert.match(txt, /Luky a Fondo/);
   const behind = behindFor(S, WEEK, days[2]);
