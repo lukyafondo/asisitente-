@@ -1,0 +1,937 @@
+import * as U from './util.js';
+import { load, save, importData, learnFrom, markStale, defaults, BRAND_COLORS } from './store.js';
+import * as P from './planner.js';
+import * as T from './trello.js';
+import * as C from './calendar.js';
+
+const { esc, fmtMin } = U;
+
+let S = load();
+
+const defaultWeek = () => {
+  const t = U.today();
+  return U.dow(t) === 0 ? U.addDays(U.mondayOf(t), 7) : U.mondayOf(t);
+};
+
+const ui = { tab: 'hoy', week: defaultWeek(), cat: 'todos', loading: false, error: '', boards: null, modal: null };
+
+// Token de Trello que vuelve en la dirección después de autorizar.
+if (location.hash.startsWith('#token=')) {
+  S.trello.token = location.hash.slice(7);
+  history.replaceState(null, '', location.pathname + location.search);
+  save(S);
+  ui.tab = 'ajustes';
+}
+
+const money = (n) => U.money(n, S.settings.currency);
+const appUrl = () => location.href.split('#')[0];
+
+// ---------- iconos ----------
+const ICON = {
+  hoy: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  semana: '<rect x="3" y="4" width="18" height="17" rx="3"/><path d="M3 9h18M8 2v4M16 2v4"/>',
+  cargar: '<path d="M12 5v14M5 12h14"/>',
+  metas: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
+  guiones: '<path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/>',
+  ajustes:
+    '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 0 0 3.4 0"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15"/>',
+  refresh: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/>',
+};
+const icon = (n, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
+
+const TITLES = { hoy: 'Hoy', semana: 'Tu semana', cargar: 'Cargar semana', metas: 'Metas y dinero', guiones: 'Guiones', ajustes: 'Ajustes' };
+const NAV = [
+  ['hoy', 'Hoy'],
+  ['semana', 'Semana'],
+  ['cargar', 'Cargar'],
+  ['metas', 'Metas'],
+  ['guiones', 'Guiones'],
+];
+
+// ---------- helpers de vista ----------
+const getPath = (obj, path) => path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj);
+function setPath(obj, path, v) {
+  const ks = path.split('.');
+  let o = obj;
+  for (let i = 0; i < ks.length - 1; i++) {
+    if (o[ks[i]] == null || typeof o[ks[i]] !== 'object') o[ks[i]] = {};
+    o = o[ks[i]];
+  }
+  o[ks.at(-1)] = v;
+}
+
+function field(label, path, { type = 'text', numeric = false, attrs = '', hint = '', placeholder = '' } = {}) {
+  const v = getPath(S, path);
+  return `<label class="field"><span>${label}</span><input type="${type}" data-bind="${path}" ${
+    numeric ? 'data-num inputmode="decimal"' : ''
+  } value="${esc(v ?? '')}" placeholder="${esc(placeholder)}" ${attrs}>${hint ? `<small>${hint}</small>` : ''}</label>`;
+}
+
+function prioSelect(path) {
+  const v = +getPath(S, path) || 2;
+  return `<label class="field"><span>Prioridad</span><select data-bind="${path}" data-num>${[1, 2, 3]
+    .map((p) => `<option value="${p}" ${p === v ? 'selected' : ''}>${P.PRIORITY[p]}</option>`)
+    .join('')}</select></label>`;
+}
+
+const weekSwitcher = () => `
+  <div class="weeksw">
+    <button class="icon-btn" data-action="week" data-d="-7" aria-label="Semana anterior">‹</button>
+    <div><small>Semana</small><b>${U.weekLabel(ui.week)}</b>${ui.week === U.mondayOf(U.today()) ? '<em>actual</em>' : ''}</div>
+    <button class="icon-btn" data-action="week" data-d="7" aria-label="Semana siguiente">›</button>
+  </div>`;
+
+const unitLabel = (it, qty) => (it.unit === 'h' ? `${qty} h` : it.unit ? `${qty} ${it.unit}` : '');
+
+function learnInfo(learnKey, base) {
+  const l = S.learn[learnKey];
+  if (!l) return `Uso ${base} min hasta que registres tiempos reales.`;
+  return `Aprendido de ${l.n} registro${l.n > 1 ? 's' : ''}: <b>${Math.round(l.est)} min</b>. Si cambiás el número, vuelvo a empezar desde tu valor.`;
+}
+
+// ---------- vista HOY ----------
+function viewHoy() {
+  const d = U.today();
+  const week = U.mondayOf(d);
+  const plan = S.plans[week];
+  const items = P.itemMap(S, week);
+  const entries = plan?.days?.[d] || {};
+  const rows = Object.entries(entries)
+    .filter(([k, q]) => q > 0 && items[k])
+    .map(([k, q]) => ({ it: items[k], planned: q, done: P.doneOn(S, d, k) }))
+    .sort((a, b) => a.it.priority - b.it.priority);
+
+  const totalMin = rows.reduce((s, r) => s + r.planned * r.it.perUnit, 0);
+  const doneMin = rows.reduce((s, r) => s + Math.min(r.done, r.planned) * r.it.perUnit, 0);
+  const pct = totalMin ? Math.round((doneMin / totalMin) * 100) : 0;
+  const h = new Date().getHours();
+  const greet = h < 13 ? 'Buen día' : h < 20 ? 'Buenas tardes' : 'Buenas noches';
+  const name = S.settings.name.trim();
+  const summary = P.daySummary(S, d);
+  const evs = P.eventsOn(S, d);
+  const behind = plan ? P.behindFor(S, week, d) : [];
+  const nextWeek = U.addDays(week, 7);
+
+  let html = `
+  <section class="hero">
+    <span class="pill">${U.dayLabel(d)}</span>
+    <h2>${greet}${name ? `, ${esc(name)}` : ''}</h2>
+    <p class="hero-sum">${
+      summary ? `Hoy te tocan <b>${esc(summary)}</b>.` : plan ? 'Hoy no tenés trabajo planificado. Descansá o adelantá.' : 'Todavía no organizaste esta semana.'
+    }</p>
+    <div class="hero-stats">
+      <div class="ring" style="--p:${pct}"><span>${pct}%</span></div>
+      <div><small>Trabajo de hoy</small><b>${fmtMin(totalMin)}</b></div>
+      <div><small>Generás hoy</small><b>${money(P.dayMoney(S, d))}</b></div>
+    </div>
+  </section>`;
+
+  if (U.dow(d) === 0) {
+    html += `<div class="banner lime"><div><b>Es domingo:</b> cargá tu semana que viene.</div>
+      <button class="btn small dark" data-action="go-week" data-week="${nextWeek}" data-tab="cargar">${S.plans[nextWeek] ? 'Ver' : 'Cargar'}</button></div>`;
+  }
+  if (!plan) {
+    html += `<div class="empty"><p>Organizo tus metas fijas (UGC, ${esc(S.personal.name)}, productor) y tus tareas en los días que te quedan.</p>
+      <button class="btn primary" data-action="plan-week" data-week="${week}">Organizar mi semana</button></div>`;
+  } else {
+    if (plan.stale)
+      html += `<div class="banner orange"><div>Cambiaste metas o tareas. El plan quedó viejo.</div><button class="btn small dark" data-action="plan-week" data-week="${week}">Reorganizar</button></div>`;
+    if (behind.length)
+      html += `<div class="banner pink"><div><b>Te quedaron pendientes:</b> ${behind
+        .map((b) => `${b.item.unit ? unitLabel(b.item, b.missing) + ' · ' : ''}${esc(b.item.short)}`)
+        .join(', ')}.</div><button class="btn small dark" data-action="plan-week" data-week="${week}">Repartir</button></div>`;
+    if (plan.overflowMin > 0)
+      html += `<div class="banner red"><div>Esta semana no te alcanzan las horas: te faltan <b>${fmtMin(
+        plan.overflowMin,
+      )}</b>. Bajá metas o sumá horas en Ajustes.</div></div>`;
+  }
+
+  if (rows.length) {
+    html += `<h3 class="sec">Para hoy</h3>` + rows.map(taskRow).join('');
+  }
+
+  html += `<h3 class="sec">Agenda de hoy</h3>`;
+  html += evs.length
+    ? evs.map(eventRow).join('')
+    : `<p class="muted">Sin reuniones hoy. Cargalas en <a href="#" data-action="go-week" data-week="${week}" data-tab="cargar">Cargar</a>.</p>`;
+  return html;
+}
+
+function taskRow({ it, planned, done }) {
+  const left = Math.max(0, planned - done);
+  const pctItem = Math.min(100, Math.round((done / planned) * 100));
+  const perPay = it.pay && it.qty ? it.pay / it.qty : 0;
+  const timing = S.timer && S.timer.key === it.key;
+  const progressTxt = it.unit ? `${done}/${planned} ${it.unit}` : done >= 1 ? 'Hecha' : 'Pendiente';
+  return `
+  <article class="task ${left === 0 ? 'is-done' : ''}" style="--c:${it.color}">
+    <div class="task-head">
+      <div>
+        <div class="task-title">${esc(it.title)} <span class="prio p${it.priority}">${P.PRIORITY[it.priority]}</span></div>
+        <div class="task-meta">${progressTxt} · ${left ? `faltan ${fmtMin(left * it.perUnit)}` : '¡Listo!'}${
+          perPay ? ` · ≈ ${money(perPay)} c/u` : ''
+        }</div>
+      </div>
+      <div class="steps">
+        <button class="round" data-action="dec" data-key="${it.key}" aria-label="Restar uno">−</button>
+        <button class="round plus" data-action="inc" data-key="${it.key}" aria-label="Sumar uno">+</button>
+      </div>
+    </div>
+    <div class="bar"><i style="width:${pctItem}%"></i></div>
+    ${
+      it.learnKey
+        ? `<div class="task-foot">${
+            timing
+              ? `<button class="chip-btn live" data-action="timer-stop">${icon('clock')}<span id="timer-el">0:00</span> Terminé</button>`
+              : `<button class="chip-btn" data-action="timer-start" data-key="${it.key}">${icon('clock')} Cronometrar</button>`
+          }<button class="chip-btn ghost" data-action="log" data-key="${it.key}">Anotar tiempo</button><span class="est">${Math.round(
+            it.perUnit,
+          )} min${it.unit ? ' c/u' : ''}</span></div>`
+        : ''
+    }
+  </article>`;
+}
+
+function eventRow(e) {
+  return `<div class="event">
+    <div class="ev-time">${e.time || 'Todo el día'}</div>
+    <div class="ev-body"><b>${esc(e.title)}</b>${e.notes ? `<small>${esc(e.notes)}</small>` : ''}</div>
+    <a class="chip-btn" target="_blank" rel="noopener" href="${esc(
+      C.gcalEventUrl({ title: e.title, date: e.date, time: e.time, durMin: e.durMin, details: e.notes }),
+    )}">${icon('bell')} Avisarme</a>
+  </div>`;
+}
+
+// ---------- vista SEMANA ----------
+function viewSemana() {
+  const week = ui.week;
+  const plan = S.plans[week];
+  const t = U.today();
+  const items = P.itemMap(S, week);
+  const isPast = U.addDays(week, 6) < t;
+  const isCurrent = U.mondayOf(t) === week;
+  const m = P.weekMoney(S, week);
+
+  let html = weekSwitcher();
+  html += `<div class="money-strip">
+    <div><small>Mínimo asegurado</small><b>${money(m.minimum)}</b></div>
+    <div class="hot"><small>Esperado con variable</small><b>${money(m.expected)}</b></div>
+  </div>`;
+
+  if (!plan) {
+    html += isPast
+      ? `<p class="muted">Esta semana ya pasó y no tuvo plan.</p>`
+      : `<div class="empty"><p>Repartí tus metas y tareas en los días de esta semana.</p><button class="btn primary" data-action="plan-week" data-week="${week}">Organizar semana</button></div>`;
+    return html;
+  }
+  if (!isPast)
+    html += `<button class="btn ${plan.stale ? 'primary' : 'outline'} wide" data-action="plan-week" data-week="${week}">${icon('refresh')} ${
+      isCurrent ? 'Reorganizar desde hoy' : 'Reorganizar semana'
+    }</button>`;
+  if (plan.stale && !isPast) html += `<p class="note orange-t">Cambiaste metas o tareas: tocá reorganizar.</p>`;
+  if (plan.overflowMin > 0)
+    html += `<div class="banner red"><div>No te alcanzan las horas: te faltan <b>${fmtMin(plan.overflowMin)}</b>. Bajá metas, prioridades o sumá horas en Ajustes.</div></div>`;
+
+  for (const d of U.weekDays(week)) {
+    const cap = P.capacityFor(S, d);
+    const entries = Object.entries(plan.days[d] || {}).filter(([k, q]) => q > 0 && items[k]);
+    const load = entries.reduce((s, [k, q]) => s + q * items[k].perUnit, 0);
+    const evs = P.eventsOn(S, d);
+    const w = cap ? Math.min(100, (load / cap) * 100) : load ? 100 : 0;
+    html += `<section class="day ${d === t ? 'is-today' : ''} ${d < t ? 'is-past' : ''}">
+      <header><b>${U.DAY_NAMES[U.dow(d)]}</b><span>${U.parseYmd(d).getDate()} ${U.MONTHS[U.parseYmd(d).getMonth()]}</span>
+        <span class="load">${fmtMin(load)}${cap ? ` / ${fmtMin(cap)}` : ''}</span></header>
+      <div class="bar ${load > cap + 1 ? 'over' : ''}"><i style="width:${w}%"></i></div>
+      <div class="chips">${entries
+        .map(([k, q]) => {
+          const it = items[k];
+          const done = P.doneOn(S, d, k);
+          const lbl = it.unit ? `<b>${unitLabel(it, q)}</b> ${esc(it.short)}` : `<b>${esc(it.short)}</b>`;
+          return `<span class="chip ${done >= q ? 'ok' : ''}" style="--c:${it.color}">${lbl}</span>`;
+        })
+        .join('')}
+      ${evs.map((e) => `<span class="chip ev" style="--c:#fff">${icon('clock')} ${e.time || ''} ${esc(e.title)}</span>`).join('')}
+      ${!entries.length && !evs.length ? `<span class="muted">${cap ? 'Libre' : 'Descanso'}</span>` : ''}</div>
+    </section>`;
+  }
+  return html;
+}
+
+// ---------- vista CARGAR ----------
+function viewCargar() {
+  const week = ui.week;
+  const days = U.weekDays(week);
+  const tasks = S.tasks.filter((t) => t.week === week);
+  const evs = S.events.filter((e) => e.date >= week && e.date <= days[6]).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+
+  return `${weekSwitcher()}
+  <p class="note">Tus metas fijas (UGC, ${esc(S.personal.name)} y ${esc(S.producer.name)}) se cargan solas desde <a href="#" data-action="tab" data-tab="metas">Metas</a>. Acá sumás lo demás.</p>
+
+  <form class="card form" data-form="task">
+    <h3>Nueva tarea</h3>
+    <label class="field"><span>¿Qué tenés que hacer?</span><input name="title" required maxlength="120" placeholder="Ej: Editar videos del productor"></label>
+    <div class="seg">${[1, 2, 3]
+      .map((p) => `<label><input type="radio" name="priority" value="${p}" ${p === 2 ? 'checked' : ''}><span class="p${p}">${P.PRIORITY[p]}</span></label>`)
+      .join('')}</div>
+    <div class="row">
+      <label class="field"><span>Tiempo mínimo (min)</span><input name="estMin" type="number" inputmode="numeric" min="5" step="5" value="60" required></label>
+      <label class="field"><span>Cantidad (opcional)</span><input name="qty" type="number" inputmode="numeric" min="0" placeholder="Ej: 4"></label>
+    </div>
+    <div class="row">
+      <label class="field"><span>Te pagan (opcional)</span><input name="pay" type="number" inputmode="decimal" min="0" placeholder="0"></label>
+      <label class="field"><span>Hasta el día</span><select name="due"><option value="">Cualquiera</option>${days
+        .map((d) => `<option value="${d}">${U.DAY_NAMES[U.dow(d)]} ${U.parseYmd(d).getDate()}</option>`)
+        .join('')}</select></label>
+    </div>
+    <small class="muted">Si cargás cantidad (ej. 4 videos), la reparto en varios días. Si ya hiciste esta misma tarea antes, uso tu tiempo real.</small>
+    <button class="btn primary wide">Agregar tarea</button>
+  </form>
+
+  ${tasks.length ? `<h3 class="sec">Tareas de la semana</h3>` : ''}
+  ${tasks
+    .map(
+      (t) => `<div class="li"><div><b>${esc(t.title)}</b><small><span class="prio p${t.priority}">${P.PRIORITY[t.priority]}</span> ${fmtMin(t.estMin)}${
+        t.qty > 1 ? ` · ${t.qty} u.` : ''
+      }${t.pay ? ` · ${money(t.pay)}` : ''}${t.due ? ` · hasta ${U.DAY_SHORT[U.dow(t.due)]}` : ''}</small></div>
+      <button class="icon-btn danger" data-action="del-task" data-id="${t.id}" aria-label="Borrar">${icon('trash')}</button></div>`,
+    )
+    .join('')}
+
+  <form class="card form" data-form="event">
+    <h3>Reunión o recordatorio</h3>
+    <label class="field"><span>¿Qué es?</span><input name="title" required maxlength="120" placeholder="Ej: Reunión con la marca"></label>
+    <div class="row">
+      <label class="field"><span>Día</span><input name="date" type="date" required value="${U.today() >= week && U.today() <= days[6] ? U.today() : week}"></label>
+      <label class="field"><span>Hora</span><input name="time" type="time" value="10:00"></label>
+    </div>
+    <div class="row">
+      <label class="field"><span>Duración (min)</span><input name="durMin" type="number" inputmode="numeric" min="0" step="15" value="60"></label>
+      <label class="field"><span>Nota</span><input name="notes" maxlength="200" placeholder="Opcional"></label>
+    </div>
+    <button class="btn primary wide">Agregar a la agenda</button>
+  </form>
+
+  ${evs.length ? `<h3 class="sec">Agenda de la semana</h3>` : ''}
+  ${evs
+    .map(
+      (e) => `<div class="li"><div><b>${esc(e.title)}</b><small>${U.DAY_NAMES[U.dow(e.date)]} ${U.parseYmd(e.date).getDate()} · ${e.time || 'todo el día'}${
+        e.durMin ? ` · ${fmtMin(e.durMin)}` : ''
+      }</small></div>
+      <a class="icon-btn" target="_blank" rel="noopener" aria-label="Avisarme en Google Calendar" href="${esc(
+        C.gcalEventUrl({ title: e.title, date: e.date, time: e.time, durMin: e.durMin, details: e.notes }),
+      )}">${icon('bell')}</a>
+      <button class="icon-btn danger" data-action="del-event" data-id="${e.id}" aria-label="Borrar">${icon('trash')}</button></div>`,
+    )
+    .join('')}
+  ${evs.length ? `<p class="note">Tocá la campanita para que Google Calendar te avise en el celular. <a href="#" data-action="ics">Descargar todas (.ics)</a></p>` : ''}
+
+  <button class="btn primary wide big" data-action="plan-week" data-week="${week}">Organizar semana</button>`;
+}
+
+// ---------- vista METAS ----------
+function viewMetas() {
+  const week = ui.week;
+  const m = P.weekMoney(S, week);
+  const f = S.personal.followers;
+  const fPct = f.goal > 0 ? Math.min(100, Math.round((f.current / f.goal) * 100)) : 0;
+  let pace = '';
+  if (f.goal > f.current && f.deadline) {
+    const weeks = Math.max(1, Math.ceil((U.parseYmd(f.deadline) - U.parseYmd(U.today())) / (7 * 864e5)));
+    pace = `Necesitás <b>+${Math.ceil((f.goal - f.current) / weeks).toLocaleString('es-AR')}</b> seguidores por semana (${weeks} semanas).`;
+  } else if (f.goal && f.current >= f.goal) pace = '¡Meta cumplida! Poné una nueva.';
+
+  const brandMoney = S.brands
+    .map((b) => {
+      const variable = P.variableFor(S, week, b);
+      return `<div class="mrow" style="--c:${b.color}"><span class="dot"></span><b>${esc(b.name)}</b>
+      <span>${money(b.minPay)}</span>
+      <label class="mini"><input type="number" inputmode="decimal" data-num data-bind="money.${week}.${b.id}.variable" value="${esc(
+        S.money[week]?.[b.id]?.variable ?? '',
+      )}" placeholder="${esc(b.variableEst || 0)}"></label>
+      <span class="tot">${money((+b.minPay || 0) + variable)}</span></div>`;
+    })
+    .join('');
+  const taskPay = m.items.filter((i) => i.kind === 'task').reduce((s, i) => s + i.pay, 0);
+
+  return `${weekSwitcher()}
+  <section class="card money">
+    <h3>Dinero de la semana</h3>
+    <div class="money-strip">
+      <div><small>Mínimo asegurado</small><b>${money(m.minimum)}</b></div>
+      <div class="hot"><small>Esperado</small><b>${money(m.expected)}</b></div>
+    </div>
+    <div class="mrow head"><span></span><span>Marca</span><span>Mínimo</span><span>Variable</span><span>Total</span></div>
+    ${brandMoney}
+    ${S.producer.pay ? `<div class="mrow" style="--c:#22D3EE"><span class="dot"></span><b>${esc(S.producer.name)}</b><span></span><span></span><span class="tot">${money(S.producer.pay)}</span></div>` : ''}
+    ${taskPay ? `<div class="mrow" style="--c:#FF7A1A"><span class="dot"></span><b>Tareas</b><span></span><span></span><span class="tot">${money(taskPay)}</span></div>` : ''}
+    <small class="muted">El variable de esta semana lo cambiás cuando sepas las visitas reales. Vacío = uso tu estimado de cada marca.</small>
+  </section>
+
+  <section class="card">
+    <h3>Seguidores (Instagram + TikTok)</h3>
+    <div class="big-num">${(+f.current || 0).toLocaleString('es-AR')} <small>/ ${(+f.goal || 0).toLocaleString('es-AR')}</small></div>
+    <div class="bar thick"><i style="width:${fPct}%"></i></div>
+    ${pace ? `<p class="note">${pace}</p>` : ''}
+    <div class="row">${field('Seguidores hoy (total)', 'personal.followers.current', { type: 'number', numeric: true })}${field(
+      'Meta',
+      'personal.followers.goal',
+      { type: 'number', numeric: true },
+    )}</div>
+    ${field('Fecha para llegar', 'personal.followers.deadline', { type: 'date' })}
+  </section>
+
+  <section class="card" style="--c:#B8FF3C">
+    <h3 class="tag">Marca personal</h3>
+    ${field('Nombre', 'personal.name')}
+    <div class="row">${field('Videos por semana', 'personal.videosPerWeek', { type: 'number', numeric: true })}${field(
+      'Min. por video',
+      'personal.minPerVideo',
+      { type: 'number', numeric: true },
+    )}</div>
+    <small class="muted">${learnInfo('personal', S.personal.minPerVideo)}</small>
+    ${prioSelect('personal.priority')}
+  </section>
+
+  <h3 class="sec">Marcas UGC</h3>
+  ${S.brands
+    .map(
+      (b, i) => `<section class="card" style="--c:${b.color}">
+    <div class="card-top"><button class="swatch" data-action="brand-color" data-i="${i}" aria-label="Cambiar color"></button>
+      <h3 class="tag">${esc(b.name)}</h3>
+      <button class="icon-btn danger" data-action="del-brand" data-i="${i}" aria-label="Borrar marca">${icon('trash')}</button></div>
+    ${field('Nombre', `brands.${i}.name`)}
+    <div class="row">${field('Videos por semana', `brands.${i}.videosPerWeek`, { type: 'number', numeric: true })}${field(
+      'Min. por video',
+      `brands.${i}.minPerVideo`,
+      { type: 'number', numeric: true },
+    )}</div>
+    <small class="muted">${learnInfo('ugc:' + b.id, b.minPerVideo)}</small>
+    <div class="row">${field('Pago mínimo semanal', `brands.${i}.minPay`, { type: 'number', numeric: true })}${field(
+      'Variable estimado',
+      `brands.${i}.variableEst`,
+      { type: 'number', numeric: true },
+    )}</div>
+    ${prioSelect(`brands.${i}.priority`)}
+  </section>`,
+    )
+    .join('')}
+  <button class="btn outline wide" data-action="add-brand">+ Agregar marca</button>
+
+  <section class="card" style="--c:#22D3EE">
+    <h3 class="tag">${esc(S.producer.name)}</h3>
+    ${field('Nombre', 'producer.name')}
+    <div class="row">${field('Horas por semana', 'producer.hoursPerWeek', { type: 'number', numeric: true })}${field(
+      'Pago semanal',
+      'producer.pay',
+      { type: 'number', numeric: true },
+    )}</div>
+    ${prioSelect('producer.priority')}
+  </section>`;
+}
+
+// ---------- vista GUIONES ----------
+function viewGuiones() {
+  const tr = S.trello;
+  if (!tr.key || !tr.token) {
+    return `<section class="card">
+      <h3>Conectá tu Trello</h3>
+      <p>Así veo los guiones de tu tablero y los separo en <b>Seguidores</b>, <b>Viralidad</b>, <b>Autoridad</b> y <b>UGC</b>. Es gratis y solo lectura: la app no puede cambiar nada de tu Trello.</p>
+      <button class="btn primary wide" data-action="tab" data-tab="ajustes">Ir a conectar</button>
+    </section>`;
+  }
+  if (!tr.boardId) return boardPicker();
+
+  const data = tr.cache;
+  let html = `<div class="g-head"><div><small>Tablero</small><b>${esc(tr.boardName)}</b></div>
+    <button class="icon-btn" data-action="trello-refresh" aria-label="Actualizar">${icon('refresh', ui.loading ? 'spin' : '')}</button></div>`;
+  if (ui.error) html += `<div class="banner red"><div>${esc(ui.error)}</div></div>`;
+  if (!data) return html + `<p class="muted">${ui.loading ? 'Cargando tus guiones…' : ''}</p>`;
+
+  const listName = Object.fromEntries(data.lists.map((l) => [l.id, l.name]));
+  const sel = tr.lists.length ? new Set(tr.lists) : null;
+  const cards = data.cards
+    .filter((c) => !sel || sel.has(c.idList))
+    .map((c) => ({ ...c, cat: T.classify(c, listName[c.idList]) }));
+  const cats = [...T.CATEGORIES, T.OTHER];
+  const count = (id) => cards.filter((c) => c.cat === id).length;
+  const shown = ui.cat === 'todos' ? cards : cards.filter((c) => c.cat === ui.cat);
+
+  html += `<details class="lists"><summary>Listas que miro (${sel ? sel.size : 'todas'})</summary><div class="chips">${data.lists
+    .map((l) => `<button class="chip toggle ${!sel || sel.has(l.id) ? 'on' : ''}" data-action="toggle-list" data-id="${l.id}">${esc(l.name)}</button>`)
+    .join('')}</div></details>`;
+  html += `<div class="cats"><button class="cat ${ui.cat === 'todos' ? 'on' : ''}" data-action="cat" data-cat="todos" style="--c:#fff">Todos <i>${cards.length}</i></button>${cats
+    .map((c) => `<button class="cat ${ui.cat === c.id ? 'on' : ''}" data-action="cat" data-cat="${c.id}" style="--c:${c.color}">${c.name} <i>${count(c.id)}</i></button>`)
+    .join('')}</div>`;
+  html += shown
+    .slice(0, 300)
+    .map((c) => {
+      const cat = cats.find((x) => x.id === c.cat);
+      return `<article class="guion" style="--c:${cat.color}">
+        <div class="g-meta"><span class="badge">${cat.name}</span><span>${esc(listName[c.idList] || '')}</span></div>
+        <b>${esc(c.name)}</b>
+        ${c.desc ? `<p>${esc(c.desc.slice(0, 180))}${c.desc.length > 180 ? '…' : ''}</p>` : ''}
+        <a href="${esc(c.url)}" target="_blank" rel="noopener">Abrir en Trello ›</a>
+      </article>`;
+    })
+    .join('');
+  if (!shown.length) html += `<p class="muted">No hay guiones en esta categoría.</p>`;
+  html += `<p class="note">Para que la separación sea exacta, ponele a cada tarjeta una etiqueta en Trello: <b>Seguidores</b>, <b>Viralidad</b>, <b>Autoridad</b> o <b>UGC</b>. Sin etiqueta, la adivino por las palabras.</p>`;
+  return html;
+}
+
+function boardPicker() {
+  let html = `<section class="card"><h3>Elegí tu tablero</h3>`;
+  if (ui.error) html += `<div class="banner red"><div>${esc(ui.error)}</div></div>`;
+  if (!ui.boards) html += `<button class="btn primary wide" data-action="trello-boards">${ui.loading ? 'Buscando…' : 'Ver mis tableros'}</button>`;
+  else
+    html += ui.boards
+      .map((b) => `<button class="li pick" data-action="trello-pick" data-id="${b.id}" data-name="${esc(b.name)}"><b>${esc(b.name)}</b><span>›</span></button>`)
+      .join('');
+  return html + `</section>`;
+}
+
+// ---------- vista AJUSTES ----------
+function viewAjustes() {
+  const tr = S.trello;
+  const order = [1, 2, 3, 4, 5, 6, 0];
+  const tomorrow = U.addDays(U.today(), 1);
+  const daily = C.gcalEventUrl({
+    title: '☀️ Mirá tu plan del día',
+    date: tomorrow,
+    time: S.settings.wakeTime || '07:00',
+    durMin: 15,
+    details: `Abrí tu Asistente: ${appUrl()}`,
+    recur: 'RRULE:FREQ=DAILY',
+  });
+  return `
+  <section class="card">
+    <h3>Vos</h3>
+    ${field('Tu nombre', 'settings.name', { placeholder: 'Luky' })}
+    <div class="row">${field('Me levanto a las', 'settings.wakeTime', { type: 'time' })}
+      <label class="field"><span>Moneda</span><select data-bind="settings.currency">${['US$', '$', '€', 'R$']
+        .map((c) => `<option ${c === S.settings.currency ? 'selected' : ''}>${c}</option>`)
+        .join('')}</select></label></div>
+  </section>
+
+  <section class="card">
+    <h3>Horas de trabajo por día</h3>
+    <p class="muted">Con esto reparto la semana. Poné 0 en los días que no trabajás.</p>
+    <div class="hours">${order
+      .map(
+        (d) => `<label><span>${U.DAY_SHORT[d]}</span><input type="number" inputmode="decimal" min="0" max="16" step="0.5" data-num data-bind="settings.hoursPerDay.${d}" value="${esc(
+          S.settings.hoursPerDay[d],
+        )}"></label>`,
+      )
+      .join('')}</div>
+  </section>
+
+  <section class="card">
+    <h3>Aviso de cada mañana</h3>
+    <p>Un evento diario en Google Calendar a las <b>${esc(S.settings.wakeTime)}</b> que te avisa en el celular y te trae directo a tu plan del día. Se crea una sola vez.</p>
+    <a class="btn primary wide" target="_blank" rel="noopener" href="${esc(daily)}">${icon('bell')} Crear aviso diario</a>
+  </section>
+
+  <section class="card">
+    <h3>Trello</h3>
+    <ol class="steps-list">
+      <li>Entrá a <a href="https://trello.com/power-ups/admin" target="_blank" rel="noopener">trello.com/power-ups/admin</a>, creá un Power-Up (nombre "Asistente", cualquier espacio de trabajo) y en <b>API key</b> generá tu clave.</li>
+      <li>Pegá la clave acá abajo.</li>
+      <li>Tocá <b>Obtener token</b>, aceptá, copiá el token que te muestra Trello y pegalo abajo.</li>
+    </ol>
+    ${field('Clave (API key)', 'trello.key', { attrs: 'autocomplete="off" spellcheck="false"' })}
+    ${tr.key ? `<a class="btn outline wide" target="_blank" rel="noopener" href="${esc(T.authorizeUrl(tr.key))}">Obtener token</a>` : ''}
+    ${field('Token', 'trello.token', { attrs: 'autocomplete="off" spellcheck="false"' })}
+    ${
+      tr.key && tr.token
+        ? tr.boardId
+          ? `<p class="note">Conectado a <b>${esc(tr.boardName)}</b>. <a href="#" data-action="trello-change">Cambiar tablero</a></p>`
+          : boardPicker()
+        : ''
+    }
+  </section>
+
+  <section class="card">
+    <h3>Copia de seguridad</h3>
+    <p class="muted">Tus datos viven solo en este celular. Bajate una copia cada tanto; si cambiás de teléfono, la importás.</p>
+    <div class="row"><button class="btn outline" data-action="export">Descargar copia</button><button class="btn outline" data-action="import">Importar copia</button></div>
+    <input type="file" id="import-file" accept="application/json,.json" hidden>
+  </section>
+
+  <button class="btn danger-o wide" data-action="reset">Borrar todo y empezar de cero</button>
+  <p class="note center">Asistente · gratis, sin cuentas y sin servidores.</p>`;
+}
+
+// ---------- modal ----------
+function viewModal() {
+  const m = ui.modal;
+  if (!m) return '';
+  if (m.type === 'log') {
+    const it = P.itemMap(S, U.mondayOf(m.date))[m.key];
+    if (!it) return '';
+    return `<div class="overlay" data-action="modal-close"></div>
+    <div class="sheet" role="dialog" aria-modal="true">
+      <h3>¿Cuánto tardaste?</h3>
+      <p class="muted">${esc(it.title)}</p>
+      <div class="row">
+        <label class="field"><span>Minutos</span><input id="m-min" type="number" inputmode="numeric" min="1" value="${esc(m.minutes)}" placeholder="Ej: 45"></label>
+        <label class="field"><span>${it.unit ? `¿Cuántos ${esc(it.unit)} hiciste?` : 'Hecha'}</span><input id="m-qty" type="number" inputmode="numeric" min="0" value="${esc(
+          m.qty,
+        )}"></label>
+      </div>
+      <small class="muted">Con esto ajusto cuánto te lleva cada ${it.unit === 'videos' ? 'video' : 'unidad'}. Ahora calculo ${Math.round(it.perUnit)} min.</small>
+      <div class="row"><button class="btn outline" data-action="modal-close">Cancelar</button><button class="btn primary" data-action="modal-save">Guardar</button></div>
+    </div>`;
+  }
+  return '';
+}
+
+// ---------- render ----------
+const VIEWS = { hoy: viewHoy, semana: viewSemana, cargar: viewCargar, metas: viewMetas, guiones: viewGuiones, ajustes: viewAjustes };
+let pendingRender = false;
+
+function render() {
+  pendingRender = false;
+  document.getElementById('top').innerHTML = `
+    <div><div class="brand">ASISTENTE</div><h1>${TITLES[ui.tab]}</h1></div>
+    <button class="icon-btn ${ui.tab === 'ajustes' ? 'on' : ''}" data-action="tab" data-tab="ajustes" aria-label="Ajustes">${icon('ajustes')}</button>`;
+  document.getElementById('view').innerHTML = VIEWS[ui.tab]();
+  document.getElementById('nav').innerHTML = NAV.map(
+    ([id, label]) =>
+      `<button class="${ui.tab === id ? 'on' : ''} ${id === 'cargar' ? 'fab' : ''}" data-action="tab" data-tab="${id}">${icon(id)}<span>${label}</span></button>`,
+  ).join('');
+  document.getElementById('modal').innerHTML = viewModal();
+  tick();
+
+  const tr = S.trello;
+  if (ui.tab === 'guiones' && tr.key && tr.token && tr.boardId && !ui.loading && !ui.error && (!tr.cache || Date.now() - tr.cache.at > 10 * 60e3)) {
+    setTimeout(loadTrello, 0);
+  }
+}
+
+/** Re-render sin robarte el foco mientras estás escribiendo en un campo. */
+function softRender() {
+  setTimeout(() => {
+    const a = document.activeElement;
+    if (a && a.matches('input, select, textarea') && document.getElementById('view').contains(a)) pendingRender = true;
+    else render();
+  }, 0);
+}
+document.addEventListener('focusout', () =>
+  setTimeout(() => {
+    const a = document.activeElement;
+    if (pendingRender && !(a && a.matches('input, select, textarea'))) render();
+  }, 0),
+);
+
+function commit() {
+  save(S);
+  render();
+}
+
+let toastTimer;
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+function tick() {
+  const el = document.getElementById('timer-el');
+  if (el && S.timer) {
+    const s = Math.floor((Date.now() - S.timer.start) / 1000);
+    const h = Math.floor(s / 3600);
+    const mm = Math.floor((s % 3600) / 60);
+    const ss = s % 60;
+    el.textContent = h ? `${h}:${U.pad(mm)}:${U.pad(ss)}` : `${mm}:${U.pad(ss)}`;
+  }
+}
+setInterval(tick, 1000);
+
+async function loadTrello() {
+  if (ui.loading) return;
+  ui.loading = true;
+  ui.error = '';
+  render();
+  try {
+    S.trello.cache = await T.loadBoard(S.trello, S.trello.boardId);
+    save(S);
+  } catch (err) {
+    ui.error = err.message;
+  }
+  ui.loading = false;
+  render();
+}
+
+function download(name, text, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(a.href);
+    a.remove();
+  }, 1000);
+}
+
+function addProgress(date, key, delta) {
+  S.progress[date] ||= {};
+  S.progress[date][key] = Math.max(0, (+S.progress[date][key] || 0) + delta);
+}
+
+// ---------- eventos ----------
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-action]');
+  if (!b) return;
+  const a = b.dataset.action;
+  if (b.tagName === 'A' && b.getAttribute('href') === '#') e.preventDefault();
+  const key = b.dataset.key;
+  const t = U.today();
+
+  switch (a) {
+    case 'tab':
+      ui.tab = b.dataset.tab;
+      ui.error = '';
+      window.scrollTo(0, 0);
+      render();
+      break;
+    case 'week':
+      ui.week = U.addDays(ui.week, +b.dataset.d);
+      render();
+      break;
+    case 'go-week':
+      ui.week = b.dataset.week;
+      ui.tab = b.dataset.tab;
+      window.scrollTo(0, 0);
+      render();
+      break;
+    case 'plan-week': {
+      const w = b.dataset.week || ui.week;
+      if (U.addDays(w, 6) < t) return toast('Esa semana ya pasó');
+      P.planWeek(S, w, U.mondayOf(t) === w ? t : w);
+      save(S);
+      if (ui.tab === 'cargar') {
+        ui.tab = 'semana';
+        window.scrollTo(0, 0);
+      }
+      render();
+      toast(S.plans[w].overflowMin > 0 ? 'Listo, pero no te alcanzan las horas' : 'Semana organizada');
+      break;
+    }
+    case 'inc':
+    case 'dec':
+      addProgress(t, key, a === 'inc' ? 1 : -1);
+      commit();
+      break;
+    case 'timer-start':
+      S.timer = { key, date: t, start: Date.now() };
+      commit();
+      break;
+    case 'timer-stop': {
+      if (!S.timer) return;
+      const mins = Math.max(1, Math.round((Date.now() - S.timer.start) / 60000));
+      ui.modal = { type: 'log', key: S.timer.key, date: S.timer.date, minutes: mins, qty: 1 };
+      S.timer = null;
+      commit();
+      break;
+    }
+    case 'log':
+      ui.modal = { type: 'log', key, date: t, minutes: '', qty: 1 };
+      render();
+      break;
+    case 'modal-close':
+      ui.modal = null;
+      render();
+      break;
+    case 'modal-save': {
+      const m = ui.modal;
+      const mins = U.num(document.getElementById('m-min').value, 0);
+      const qty = Math.round(U.num(document.getElementById('m-qty').value, 0));
+      const it = P.itemMap(S, U.mondayOf(m.date))[m.key];
+      ui.modal = null;
+      if (it && qty > 0) {
+        addProgress(m.date, m.key, qty);
+        if (mins > 0) learnFrom(S, it.learnKey, mins / qty);
+        commit();
+        toast(mins > 0 ? `Anotado: ${Math.round(mins / qty)} min c/u. Voy ajustando.` : 'Anotado');
+      } else render();
+      break;
+    }
+    case 'del-task':
+      S.tasks = S.tasks.filter((x) => x.id !== b.dataset.id);
+      markStale(S, ui.week);
+      commit();
+      break;
+    case 'del-event':
+      S.events = S.events.filter((x) => x.id !== b.dataset.id);
+      markStale(S, ui.week);
+      commit();
+      break;
+    case 'ics': {
+      const days = U.weekDays(ui.week);
+      const evs = S.events.filter((x) => x.date >= days[0] && x.date <= days[6]);
+      download(`agenda-${ui.week}.ics`, C.buildIcs(evs), 'text/calendar');
+      break;
+    }
+    case 'add-brand':
+      S.brands.push({
+        id: U.uid(),
+        name: `Marca ${S.brands.length + 1}`,
+        color: BRAND_COLORS[S.brands.length % BRAND_COLORS.length],
+        videosPerWeek: 15,
+        minPay: 0,
+        variableEst: 0,
+        minPerVideo: 20,
+        priority: 1,
+      });
+      markStale(S, U.mondayOf(t));
+      commit();
+      break;
+    case 'del-brand': {
+      const br = S.brands[+b.dataset.i];
+      if (br && confirm(`¿Borrar la marca ${br.name}?`)) {
+        S.brands.splice(+b.dataset.i, 1);
+        markStale(S, U.mondayOf(t));
+        commit();
+      }
+      break;
+    }
+    case 'brand-color': {
+      const br = S.brands[+b.dataset.i];
+      br.color = BRAND_COLORS[(BRAND_COLORS.indexOf(br.color) + 1) % BRAND_COLORS.length];
+      commit();
+      break;
+    }
+    case 'trello-boards':
+      ui.loading = true;
+      ui.error = '';
+      render();
+      try {
+        ui.boards = await T.myBoards(S.trello);
+      } catch (err) {
+        ui.error = err.message;
+      }
+      ui.loading = false;
+      render();
+      break;
+    case 'trello-pick':
+      Object.assign(S.trello, { boardId: b.dataset.id, boardName: b.dataset.name, cache: null, lists: [] });
+      ui.boards = null;
+      ui.tab = 'guiones';
+      commit();
+      break;
+    case 'trello-change':
+      Object.assign(S.trello, { boardId: '', boardName: '', cache: null, lists: [] });
+      commit();
+      break;
+    case 'trello-refresh':
+      ui.error = '';
+      loadTrello();
+      break;
+    case 'toggle-list': {
+      const all = S.trello.cache?.lists.map((l) => l.id) || [];
+      let sel = S.trello.lists.length ? [...S.trello.lists] : [...all];
+      sel = sel.includes(b.dataset.id) ? sel.filter((x) => x !== b.dataset.id) : [...sel, b.dataset.id];
+      S.trello.lists = sel.length === all.length ? [] : sel;
+      commit();
+      break;
+    }
+    case 'cat':
+      ui.cat = b.dataset.cat;
+      render();
+      break;
+    case 'export':
+      download(`asistente-copia-${t}.json`, JSON.stringify(S, null, 1), 'application/json');
+      break;
+    case 'import':
+      document.getElementById('import-file').click();
+      break;
+    case 'reset':
+      if (confirm('¿Seguro? Se borran TODOS tus datos de este celular.') && confirm('Última confirmación: ¿borrar todo?')) {
+        S = defaults();
+        ui.tab = 'hoy';
+        commit();
+      }
+      break;
+  }
+});
+
+document.addEventListener('submit', (e) => {
+  const f = e.target.closest('form[data-form]');
+  if (!f) return;
+  e.preventDefault();
+  const fd = Object.fromEntries(new FormData(f));
+  if (f.dataset.form === 'task') {
+    S.tasks.push({
+      id: U.uid(),
+      week: ui.week,
+      title: fd.title.trim(),
+      priority: +fd.priority || 2,
+      estMin: Math.max(5, U.num(fd.estMin, 30)),
+      qty: Math.round(U.num(fd.qty, 0)),
+      pay: U.num(fd.pay, 0),
+      due: fd.due || '',
+    });
+    markStale(S, ui.week);
+    commit();
+    toast('Tarea agregada');
+  } else if (f.dataset.form === 'event') {
+    S.events.push({
+      id: U.uid(),
+      title: fd.title.trim(),
+      date: fd.date,
+      time: fd.time || '',
+      durMin: Math.max(0, U.num(fd.durMin, 0)),
+      notes: (fd.notes || '').trim(),
+    });
+    markStale(S, U.mondayOf(fd.date));
+    commit();
+    toast('Agregado. Tocá la campanita para que te avise.');
+  }
+});
+
+document.addEventListener('change', async (e) => {
+  const el = e.target;
+  if (el.id === 'import-file') {
+    const file = el.files[0];
+    if (!file) return;
+    try {
+      S = importData(await file.text());
+      commit();
+      toast('Copia importada');
+    } catch (err) {
+      toast(err.message || 'No pude leer ese archivo');
+    }
+    return;
+  }
+  const path = el.dataset.bind;
+  if (!path) return;
+  let v = el.dataset.num !== undefined ? (el.value === '' && path.startsWith('money.') ? '' : U.num(el.value, 0)) : el.value;
+  if (path.startsWith('trello.')) v = String(v).trim();
+  setPath(S, path, v);
+
+  const mBrand = path.match(/^brands\.(\d+)\.minPerVideo$/);
+  if (mBrand) delete S.learn['ugc:' + S.brands[+mBrand[1]].id];
+  if (path === 'personal.minPerVideo') delete S.learn.personal;
+  if (path === 'personal.followers.current') S.personal.followersHistory.push({ date: U.today(), value: v });
+  if (/^(brands\.\d+\.(videosPerWeek|minPerVideo|priority)|personal\.(videosPerWeek|minPerVideo|priority)|producer\.(hoursPerWeek|priority)|settings\.hoursPerDay)/.test(path))
+    markStale(S, U.mondayOf(U.today()));
+  if (path === 'trello.key' || path === 'trello.token') {
+    Object.assign(S.trello, { boardId: '', boardName: '', cache: null });
+    ui.boards = null;
+    ui.error = '';
+  }
+  save(S);
+  softRender();
+});
+
+render();
+
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}

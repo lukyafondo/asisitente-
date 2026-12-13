@@ -1,0 +1,219 @@
+// Convierte tus metas y tareas en un plan día por día, y calcula dinero y atrasos.
+
+import { schedule } from './scheduler.js';
+import { est } from './store.js';
+import { weekDays, dow, slug, mondayOf } from './util.js';
+
+export const PRIORITY = { 1: 'Alta', 2: 'Media', 3: 'Baja' };
+
+export function variableFor(S, week, brand) {
+  const v = S.money[week]?.[brand.id]?.variable;
+  return v === undefined || v === null || v === '' ? +brand.variableEst || 0 : +v;
+}
+
+/** Todo el trabajo de una semana: metas fijas + tareas sueltas. */
+export function buildItems(S, week) {
+  const items = [];
+  for (const b of S.brands) {
+    const key = 'ugc:' + b.id;
+    items.push({
+      key,
+      learnKey: key,
+      kind: 'ugc',
+      title: `UGC · ${b.name}`,
+      short: b.name,
+      color: b.color,
+      qty: Math.round(+b.videosPerWeek || 0),
+      unit: 'videos',
+      perUnit: est(S, key, b.minPerVideo),
+      priority: +b.priority || 1,
+      divisible: true,
+      pay: (+b.minPay || 0) + variableFor(S, week, b),
+      payMin: +b.minPay || 0,
+    });
+  }
+  const P = S.personal;
+  items.push({
+    key: 'personal',
+    learnKey: 'personal',
+    kind: 'personal',
+    title: P.name || 'Marca personal',
+    short: P.name || 'Marca personal',
+    color: '#B8FF3C',
+    qty: Math.round(+P.videosPerWeek || 0),
+    unit: 'videos',
+    perUnit: est(S, 'personal', P.minPerVideo),
+    priority: +P.priority || 2,
+    divisible: true,
+    pay: 0,
+    payMin: 0,
+  });
+  const pr = S.producer;
+  items.push({
+    key: 'producer',
+    learnKey: null,
+    kind: 'producer',
+    title: pr.name || 'Productor',
+    short: pr.name || 'Productor',
+    color: '#22D3EE',
+    qty: Math.round(+pr.hoursPerWeek || 0),
+    unit: 'h',
+    perUnit: 60,
+    priority: +pr.priority || 2,
+    divisible: true,
+    pay: +pr.pay || 0,
+    payMin: +pr.pay || 0,
+  });
+  for (const t of S.tasks.filter((t) => t.week === week)) {
+    const qty = Math.round(+t.qty || 0);
+    const learnKey = 'tarea:' + slug(t.title);
+    const divisible = qty > 1;
+    const total = +t.estMin || 30;
+    items.push({
+      key: 'task:' + t.id,
+      learnKey,
+      kind: 'task',
+      title: t.title,
+      short: t.title,
+      color: '#FF7A1A',
+      qty: divisible ? qty : 1,
+      unit: divisible ? t.unit || 'u.' : '',
+      perUnit: divisible ? est(S, learnKey, total / qty) : est(S, learnKey, total),
+      priority: +t.priority || 2,
+      divisible,
+      pay: +t.pay || 0,
+      payMin: +t.pay || 0,
+      due: t.due || null,
+    });
+  }
+  return items.filter((i) => i.qty > 0);
+}
+
+export const itemMap = (S, week) => Object.fromEntries(buildItems(S, week).map((i) => [i.key, i]));
+
+export const eventsOn = (S, date) =>
+  S.events.filter((e) => e.date === date).sort((a, b) => (a.time || '').localeCompare(b.time || ''));
+
+export function capacityFor(S, date) {
+  const base = (+S.settings.hoursPerDay[dow(date)] || 0) * 60;
+  const busy = eventsOn(S, date).reduce((s, e) => s + (+e.durMin || 0), 0);
+  return Math.max(0, base - busy);
+}
+
+export const doneOn = (S, date, key) => +S.progress[date]?.[key] || 0;
+
+export function doneInWeek(S, week, key) {
+  return weekDays(week).reduce((s, d) => s + doneOn(S, d, key), 0);
+}
+
+/**
+ * Arma (o rearma) el plan de la semana desde una fecha. Los días anteriores quedan
+ * como estaban; lo que falta hacer se reparte desde fromDate hasta el domingo.
+ */
+export function planWeek(S, week, fromDate) {
+  const all = weekDays(week);
+  const from = fromDate && fromDate > week ? fromDate : week;
+  const days = all.filter((d) => d >= from);
+  const prev = S.plans[week];
+  const items = buildItems(S, week);
+
+  const remaining = items
+    .map((it) => {
+      const done = doneInWeek(S, week, it.key);
+      return { ...it, qty: it.divisible ? Math.max(0, it.qty - done) : done >= 1 ? 0 : 1 };
+    })
+    .filter((it) => it.qty > 0);
+
+  const capacity = {};
+  for (const d of days) {
+    let cap = capacityFor(S, d);
+    if (d === from) {
+      for (const it of items) cap -= doneOn(S, d, it.key) * it.perUnit;
+    }
+    capacity[d] = Math.max(0, cap);
+  }
+
+  const res = schedule({ days, capacity, items: remaining });
+
+  const planDays = {};
+  for (const d of all) {
+    if (d < from) planDays[d] = prev?.days?.[d] ? { ...prev.days[d] } : {};
+    else planDays[d] = { ...res.days[d] };
+  }
+  // hoy: lo planeado incluye lo que ya hiciste
+  for (const it of items) {
+    const done = doneOn(S, from, it.key);
+    if (done > 0) planDays[from][it.key] = (planDays[from][it.key] || 0) + done;
+  }
+
+  S.plans[week] = {
+    days: planDays,
+    overflowMin: res.overflowMin,
+    overflowKeys: res.overflowKeys,
+    stale: false,
+    at: Date.now(),
+  };
+  return S.plans[week];
+}
+
+/** Lo que estaba planeado para días ya pasados y no se hizo. */
+export function behindFor(S, week, todayStr) {
+  const plan = S.plans[week];
+  if (!plan) return [];
+  const items = itemMap(S, week);
+  const out = [];
+  for (const key of Object.keys(items)) {
+    let planned = 0;
+    let done = 0;
+    for (const d of weekDays(week)) {
+      if (d >= todayStr) break;
+      planned += plan.days[d]?.[key] || 0;
+      done += doneOn(S, d, key);
+    }
+    if (planned - done > 0) out.push({ item: items[key], missing: planned - done });
+  }
+  return out;
+}
+
+export function weekMoney(S, week) {
+  const items = buildItems(S, week);
+  const minimum = items.reduce((s, i) => s + i.payMin, 0);
+  const expected = items.reduce((s, i) => s + i.pay, 0);
+  return { minimum, expected, variable: expected - minimum, items };
+}
+
+/** Dinero que corresponde a lo planeado para un día (proporcional a la cantidad). */
+export function dayMoney(S, date) {
+  const week = mondayOf(date);
+  const plan = S.plans[week]?.days?.[date] || {};
+  const items = itemMap(S, week);
+  let total = 0;
+  for (const [key, qty] of Object.entries(plan)) {
+    const it = items[key];
+    if (it && it.qty > 0) total += (qty / it.qty) * it.pay;
+  }
+  return total;
+}
+
+/** Resumen en una frase: "10 videos UGC, 5 de Luky a Fondo y 2 h con Productor". */
+export function daySummary(S, date) {
+  const week = mondayOf(date);
+  const plan = S.plans[week]?.days?.[date] || {};
+  const items = itemMap(S, week);
+  let ugc = 0;
+  const parts = [];
+  const tail = [];
+  for (const [key, qty] of Object.entries(plan)) {
+    const it = items[key];
+    if (!it || !qty) continue;
+    if (it.kind === 'ugc') ugc += qty;
+    else if (it.kind === 'personal') tail.unshift(`${qty} de ${it.short}`);
+    else if (it.kind === 'producer') tail.push(`${qty} h con ${it.short}`);
+  }
+  const tasks = Object.keys(plan).filter((k) => k.startsWith('task:') && items[k] && plan[k] > 0).length;
+  if (ugc) parts.push(`${ugc} videos UGC`);
+  parts.push(...tail);
+  if (tasks) parts.push(tasks === 1 ? '1 tarea más' : `${tasks} tareas más`);
+  if (!parts.length) return '';
+  return parts.length === 1 ? parts[0] : parts.slice(0, -1).join(', ') + ' y ' + parts.at(-1);
+}
