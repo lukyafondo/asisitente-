@@ -351,3 +351,13 @@ input[type='date'], input[type='time'] { min-width: 0; }
 .wp .bar i { background: var(--c); }
 .wp.ok .bar i { background: var(--lime); }
 .round.mini-plus { width: 32px; height: 32px; font-size: 18px; background: var(--c); border-color: var(--c); color: #111; font-weight: 800; }
+
+/* etapas y semana tipo */
+.hint { color: var(--yellow); font-size: 12px; }
+.steps-prog { margin-top: 6px; }
+.steps-prog summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 8px 0; }
+.tgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+.tgrid .field { margin: 6px 0; }
+.daypick { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; margin: 8px 0 6px; }
+.daypick button { padding: 10px 0; border-radius: 12px; border: 1.5px solid var(--line); background: var(--bg2); font-weight: 700; font-size: 13px; }
+.daypick button.on { background: var(--violet); border-color: var(--violet); }

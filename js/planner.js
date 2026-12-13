@@ -42,72 +42,204 @@ export function contractText(b, cur = 'US$') {
 
 export const producerWeekly = (S) => ((+S.producer.payMonthly || 0) * 12) / 52;
 
-/** Todo el trabajo de una semana: metas fijas + tareas sueltas. */
+// ---------- semana tipo ----------
+// Posición dentro de la semana de lunes a domingo (lunes = 0).
+const pos = (d) => (d + 6) % 7;
+const datesWhere = (week, test) => weekDays(week).filter((d) => test(pos(dow(d))));
+
+export const STAGES = {
+  metricas: { order: 0, verb: 'Revisar' },
+  guion: { order: 1, verb: 'Guiones' },
+  ideas: { order: 1, verb: 'Ideas' },
+  grabar: { order: 2, verb: 'Grabar' },
+  editar: { order: 3, verb: 'Editar' },
+  subir: { order: 4, verb: 'Subir' },
+  publicar: { order: 4, verb: 'Publicar' },
+};
+export const stageOrder = (it) => STAGES[it.stage]?.order ?? 5;
+
+/** Ventanas de cada etapa según tu semana tipo. */
+export function windows(S, week) {
+  const W = S.workflow;
+  const dl = pos(+W.ugcDeadlineDow); // último día para subir UGC
+  const script = (W.scriptDays || []).map((d) => pos(+d));
+  const ugcRecord = datesWhere(week, (p) => p > dl);
+  const ugcEdit = datesWhere(week, (p) => p <= Math.max(0, dl - 2));
+  const ugcUpload = datesWhere(week, (p) => p <= dl);
+  const scriptDates = script.length ? datesWhere(week, (p) => script.includes(p)) : null;
+  return {
+    ugcGuion: scriptDates || (ugcRecord.length ? ugcRecord : ugcUpload),
+    ugcGrabar: ugcRecord.length ? ugcRecord : ugcUpload,
+    ugcEditar: ugcEdit,
+    ugcSubir: ugcUpload,
+    guiones: scriptDates || weekDays(week),
+    all: weekDays(week),
+  };
+}
+
+/** Todo el trabajo de una semana, etapa por etapa, + tareas sueltas. */
 export function buildItems(S, week) {
   const items = [];
-  for (const b of S.brands.filter((b) => b.active !== false)) {
-    const key = 'ugc:' + b.id;
-    const pay = brandWeekPay(S, week, b);
-    items.push({
-      key,
-      learnKey: key,
+  const W = S.workflow;
+  const win = windows(S, week);
+  const brands = S.brands.filter((b) => b.active !== false);
+
+  // UGC: los videos que subís esta semana (hasta el día límite) se grabaron el fin de
+  // semana anterior. Lo que grabás después del día límite es para la semana que viene.
+  const ugcStage = (b, stage, days, extra = {}) => {
+    const learnKey = 'ugc:' + stage;
+    return {
+      key: `ugc:${b.id}:${stage}`,
+      learnKey,
       kind: 'ugc',
-      title: `UGC · ${b.name}`,
-      short: b.name,
+      stage,
+      brandId: b.id,
+      title: `${STAGES[stage].verb} UGC · ${b.name}`,
+      short: `${STAGES[stage].verb.toLowerCase()} ${b.name}`,
       color: b.color,
       qty: Math.round(+b.videosPerWeek || 0),
-      unit: 'videos',
-      perUnit: est(S, key, b.minPerVideo),
-      priority: +b.priority || 1,
+      unit: stage === 'guion' ? 'guiones' : 'videos',
+      perUnit: est(S, learnKey, W.ugc[stage]),
+      priority: 1,
       divisible: true,
-      pay: pay.total,
-      payMin: pay.fixed,
-    });
+      days,
+      pay: 0,
+      payMin: 0,
+      ...extra,
+    };
+  };
+  if (brands.length) {
+    const mins = (+W.ugc.metricas || 0) * brands.length;
+    if (mins > 0)
+      items.push({
+        key: 'ugc:metricas',
+        learnKey: null,
+        kind: 'ugc',
+        stage: 'metricas',
+        title: 'Revisar qué videos UGC funcionaron',
+        short: 'revisar métricas UGC',
+        color: '#FFD23F',
+        qty: 1,
+        unit: '',
+        perUnit: mins,
+        priority: 1,
+        divisible: false,
+        days: win.ugcGuion,
+        pay: 0,
+        payMin: 0,
+      });
   }
+  for (const b of brands) {
+    const pay = brandWeekPay(S, week, b);
+    items.push(ugcStage(b, 'guion', win.ugcGuion));
+    items.push(ugcStage(b, 'grabar', win.ugcGrabar));
+    items.push(ugcStage(b, 'editar', win.ugcEditar.length ? win.ugcEditar : win.ugcSubir));
+    items.push(
+      ugcStage(b, 'subir', win.ugcSubir, {
+        maxPerDay: Math.max(1, Math.round(+b.maxUploadsPerDay || 3)),
+        pay: pay.total,
+        payMin: pay.fixed,
+      }),
+    );
+  }
+
+  // Marca personal
   const P = S.personal;
-  items.push({
-    key: 'personal',
-    learnKey: 'personal',
+  const pq = Math.round(+P.videosPerWeek || 0);
+  const pName = P.name || 'Marca personal';
+  const pStage = (stage, days, extra = {}) => ({
+    key: 'personal:' + stage,
+    learnKey: 'personal:' + stage,
     kind: 'personal',
-    title: P.name || 'Marca personal',
-    short: P.name || 'Marca personal',
+    stage,
+    title: `${STAGES[stage].verb} · ${pName}`,
+    short: `${STAGES[stage].verb.toLowerCase()} ${pName}`,
     color: '#B8FF3C',
-    qty: Math.round(+P.videosPerWeek || 0),
-    unit: 'videos',
-    perUnit: est(S, 'personal', P.minPerVideo),
-    priority: +P.priority || 2,
+    qty: pq,
+    unit: stage === 'guion' ? 'guiones' : 'videos',
+    perUnit: est(S, 'personal:' + stage, W.personal[stage]),
+    priority: +P.priority || 1,
     divisible: true,
+    days,
     pay: 0,
     payMin: 0,
+    ...extra,
   });
+  if (pq > 0) {
+    if (+W.personal.metricas > 0)
+      items.push({
+        key: 'personal:metricas',
+        learnKey: null,
+        kind: 'personal',
+        stage: 'metricas',
+        title: `Revisar métricas · ${pName}`,
+        short: `revisar métricas ${pName}`,
+        color: '#B8FF3C',
+        qty: 1,
+        unit: '',
+        perUnit: +W.personal.metricas,
+        priority: 1,
+        divisible: false,
+        days: win.guiones,
+        pay: 0,
+        payMin: 0,
+      });
+    items.push(pStage('guion', win.guiones));
+    items.push(pStage('grabar', win.all));
+    items.push(pStage('editar', win.all));
+    items.push(pStage('publicar', win.all, { maxPerDay: Math.ceil(pq / 7) }));
+  }
+
+  // Productor
   const pr = S.producer;
+  const prName = pr.name || 'Productor';
   const home = Math.round(+pr.hoursPerWeek || 0);
   const pres = +pr.presencialHours || 0;
+  const prep = Math.round(+pr.prepHours || 0);
   const weekly = producerWeekly(S);
   const share = (h) => (home + pres ? (weekly * h) / (home + pres) : 0);
-  items.push({
-    key: 'producer',
-    learnKey: null,
-    kind: 'producer',
-    title: `${pr.name || 'Productor'} (desde casa)`,
-    short: pr.name || 'Productor',
-    color: '#22D3EE',
-    qty: home,
-    unit: 'h',
-    perUnit: 60,
-    priority: +pr.priority || 1,
-    divisible: true,
-    pay: share(home),
-    payMin: share(home),
-  });
+  if (prep > 0)
+    items.push({
+      key: 'producer-prep',
+      learnKey: null,
+      kind: 'producer',
+      stage: 'ideas',
+      title: `Guiones e ideas para ${prName}`,
+      short: `ideas ${prName}`,
+      color: '#22D3EE',
+      qty: prep,
+      unit: 'h',
+      perUnit: 60,
+      priority: +pr.priority || 1,
+      divisible: true,
+      days: win.guiones,
+      pay: 0,
+      payMin: 0,
+    });
+  if (home > 0)
+    items.push({
+      key: 'producer',
+      learnKey: null,
+      kind: 'producer',
+      title: `${prName} (desde casa)`,
+      short: prName,
+      color: '#22D3EE',
+      qty: home,
+      unit: 'h',
+      perUnit: 60,
+      priority: +pr.priority || 1,
+      divisible: true,
+      pay: share(home),
+      payMin: share(home),
+    });
   if (pres > 0) {
     const dowFixed = +pr.presencialDow;
     items.push({
       key: 'producer-day',
       learnKey: null,
       kind: 'producer',
-      title: `${pr.name || 'Productor'}: jornada presencial (${pres} h)`,
-      short: `Jornada ${pr.name || 'Productor'}`,
+      title: `${prName}: jornada presencial (${pres} h)`,
+      short: `jornada ${prName}`,
       color: '#22D3EE',
       qty: 1,
       unit: '',
@@ -119,6 +251,19 @@ export function buildItems(S, week) {
       day: dowFixed >= 0 ? weekDays(week).find((d) => dow(d) === dowFixed) : null,
     });
   }
+
+  // Si la jornada presencial no tiene día fijo, va al día con menos trabajo atado a
+  // ventanas (así no te come un día de edición o de guiones).
+  const presItem = items.find((i) => i.key === 'producer-day');
+  if (presItem && !presItem.day) {
+    const demand = Object.fromEntries(weekDays(week).map((d) => [d, 0]));
+    for (const it of items)
+      if (it.days && it.days.length) for (const d of it.days) demand[d] += (it.qty * it.perUnit) / it.days.length;
+    const free = weekDays(week).filter((d) => (+S.settings.hoursPerDay[dow(d)] || 0) * 60 >= presItem.perUnit);
+    const pool = free.length ? free : weekDays(week);
+    presItem.day = pool.reduce((a, b) => (demand[b] < demand[a] ? b : a));
+  }
+
   for (const t of S.tasks.filter((t) => t.week === week)) {
     const qty = Math.round(+t.qty || 0);
     const learnKey = 'tarea:' + slug(t.title);
@@ -281,25 +426,43 @@ export function dayMoney(S, date, now = today()) {
   return total;
 }
 
-/** Resumen en una frase: "10 videos UGC, 5 de Luky a Fondo y 2 h con Productor". */
+/** Resumen en una frase: "grabar 10 UGC, subir 6 UGC, publicar 5 de Luky a Fondo y jornada con Productor". */
 export function daySummary(S, date, now = today()) {
   const week = mondayOf(date);
   const plan = effectivePlan(S, week, now)?.[date] || {};
   const items = itemMap(S, week);
-  let ugc = 0;
-  const parts = [];
-  const tail = [];
+  const pName = S.personal.name || 'tu marca';
+  const prName = S.producer.name || 'el productor';
+  const sum = {};
+  const add = (k, n) => (sum[k] = (sum[k] || 0) + n);
+  let tasks = 0;
   for (const [key, qty] of Object.entries(plan)) {
     const it = items[key];
     if (!it || !qty) continue;
-    if (it.kind === 'ugc') ugc += qty;
-    else if (it.kind === 'personal') tail.unshift(`${qty} de ${it.short}`);
-    else if (it.key === 'producer-day') tail.unshift(`jornada presencial con ${S.producer.name || 'el productor'}`);
-    else if (it.kind === 'producer') tail.push(`${qty} h con ${it.short}`);
+    if (it.kind === 'task') tasks++;
+    else if (it.key === 'producer-day') add('presencial', 1);
+    else if (it.key === 'producer-prep') add('prep', qty);
+    else if (it.key === 'producer') add('prod', qty);
+    else add(`${it.kind}:${it.stage}`, it.stage === 'metricas' ? 1 : qty);
   }
-  const tasks = Object.keys(plan).filter((k) => k.startsWith('task:') && items[k] && plan[k] > 0).length;
-  if (ugc) parts.push(`${ugc} videos UGC`);
-  parts.push(...tail);
+  const V = {
+    'ugc:metricas': () => 'revisar qué UGC funcionó',
+    'ugc:guion': (n) => `${n} guiones UGC`,
+    'ugc:grabar': (n) => `grabar ${n} UGC`,
+    'ugc:editar': (n) => `editar ${n} UGC`,
+    'ugc:subir': (n) => `subir ${n} UGC`,
+    presencial: () => `jornada presencial con ${prName}`,
+    'personal:metricas': () => `revisar métricas de ${pName}`,
+    'personal:guion': (n) => `${n} guiones de ${pName}`,
+    'personal:grabar': (n) => `grabar ${n} de ${pName}`,
+    'personal:editar': (n) => `editar ${n} de ${pName}`,
+    'personal:publicar': (n) => `publicar ${n} de ${pName}`,
+    prep: (n) => `${n} h de ideas para ${prName}`,
+    prod: (n) => `${n} h con ${prName}`,
+  };
+  const parts = Object.keys(V)
+    .filter((k) => sum[k])
+    .map((k) => V[k](sum[k]));
   if (tasks) parts.push(tasks === 1 ? '1 tarea más' : `${tasks} tareas más`);
   if (!parts.length) return '';
   return parts.length === 1 ? parts[0] : parts.slice(0, -1).join(', ') + ' y ' + parts.at(-1);

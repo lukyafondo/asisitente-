@@ -123,7 +123,7 @@ function viewHoy() {
   const rows = [...keys]
     .filter((k) => items[k])
     .map((k) => ({ it: items[k], planned: entries[k] || 0, done: P.doneOn(S, d, k), week: weekDoneOf[k] }))
-    .sort((a, b) => a.it.priority - b.it.priority);
+    .sort((a, b) => P.stageOrder(a.it) - P.stageOrder(b.it) || a.it.priority - b.it.priority);
   const weekComplete = prog.length > 0 && prog.every((p) => p.complete);
 
   const totalMin = rows.reduce((s, r) => s + r.planned * r.it.perUnit, 0);
@@ -184,16 +184,25 @@ function viewHoy() {
   }
 
   if (prog.length) {
-    html += `<h3 class="sec">Meta de la semana</h3><div class="card weekprog">${prog
-      .map(
-        (p) => `<div class="wp ${p.complete ? 'ok' : ''}" style="--c:${p.item.color}">
-          <div class="wp-top"><b>${esc(p.item.short)}</b><span>${p.done}/${p.goal}${p.item.unit === 'h' ? ' h' : ''}${
-          p.complete ? (p.extra ? ` · +${p.extra} extra` : ' · ✓') : ''
-        }</span>
-          <button class="round mini-plus" data-action="inc" data-key="${p.item.key}" aria-label="Sumar uno a ${esc(p.item.short)}">+</button></div>
-          <div class="bar"><i style="width:${Math.min(100, p.goal ? (p.done / p.goal) * 100 : 0)}%"></i></div></div>`,
-      )
-      .join('')}<small class="muted">La meta es semanal: si un día hacés de más, los días siguientes te piden menos.</small></div>`;
+    const wp = (p) => `<div class="wp ${p.complete ? 'ok' : ''}" style="--c:${p.item.color}">
+          <div class="wp-top"><b>${esc(p.item.title)}</b><span>${p.done}/${p.goal}${p.item.unit === 'h' ? ' h' : ''}${
+      p.complete ? (p.extra ? ` · +${p.extra} extra` : ' · ✓') : ''
+    }</span>
+          <button class="round mini-plus" data-action="inc" data-key="${p.item.key}" aria-label="Sumar uno a ${esc(p.item.title)}">+</button></div>
+          <div class="bar"><i style="width:${Math.min(100, p.goal ? (p.done / p.goal) * 100 : 0)}%"></i></div></div>`;
+    // Lo que cuenta al final: subido, publicado, productor y tareas. Las etapas previas, plegadas.
+    const isFinal = (it) => !it.stage || it.stage === 'subir' || it.stage === 'publicar';
+    const finals = prog.filter((p) => isFinal(p.item));
+    const steps = prog.filter((p) => !isFinal(p.item)).sort((a, b) => P.stageOrder(a.item) - P.stageOrder(b.item));
+    html += `<h3 class="sec">Meta de la semana</h3><div class="card weekprog">${finals.map(wp).join('')}
+      ${
+        steps.length
+          ? `<details class="steps-prog"><summary>Etapas: métricas, guiones, grabar, editar (${steps.filter((p) => p.complete).length}/${steps.length} listas)</summary>${steps
+              .map(wp)
+              .join('')}</details>`
+          : ''
+      }
+      <small class="muted">La meta es semanal: si un día hacés de más, los días siguientes te piden menos.</small></div>`;
   }
 
   html += `<h3 class="sec">Agenda de hoy</h3>`;
@@ -217,8 +226,8 @@ function taskRow({ it, planned, done, week }) {
         <div class="task-title">${esc(it.title)} <span class="prio p${it.priority}">${P.PRIORITY[it.priority]}</span></div>
         <div class="task-meta">${progressTxt} · ${
           week?.complete ? `<b class="ok-t">semana completa${week.extra ? ` (+${week.extra} extra)` : ''}</b>` : left ? `faltan ${fmtMin(left * it.perUnit)}` : ahead > 0 ? `<b class="ok-t">adelantaste ${ahead}</b>` : '¡Listo!'
-        }${
-          perPay ? ` · ≈ ${money(perPay)} c/u` : ''
+        }${perPay ? ` · ≈ ${money(perPay)} c/u` : ''}${
+          it.maxPerDay && left ? `<br><span class="hint">Máx. ${it.maxPerDay} por día · dejá 2–3 h entre uno y otro para no parecer spam</span>` : ''
         }</div>
       </div>
       <div class="steps">
@@ -296,7 +305,7 @@ function viewSemana() {
         .map(([k, q]) => {
           const it = items[k];
           const done = P.doneOn(S, d, k);
-          const lbl = it.unit ? `<b>${unitLabel(it, q)}</b> ${esc(it.short)}` : `<b>${esc(it.short)}</b>`;
+          const lbl = it.unit ? `<b>${q}${it.unit === 'h' ? ' h' : ''}</b> ${esc(it.short)}` : `<b>${esc(it.short)}</b>`;
           return `<span class="chip ${done >= q ? 'ok' : ''}" style="--c:${it.color}">${lbl}</span>`;
         })
         .join('')}
@@ -386,10 +395,27 @@ function viewMetas() {
   const f = S.personal.followers;
   const fPct = f.goal > 0 ? Math.min(100, Math.round((f.current / f.goal) * 100)) : 0;
   let pace = '';
-  if (f.goal > f.current && f.deadline) {
-    const weeks = Math.max(1, Math.ceil((U.parseYmd(f.deadline) - U.parseYmd(U.today())) / (7 * 864e5)));
-    pace = `Necesitás <b>+${Math.ceil((f.goal - f.current) / weeks).toLocaleString('es-AR')}</b> seguidores por semana (${weeks} semanas).`;
-  } else if (f.goal && f.current >= f.goal) pace = '¡Meta cumplida! Poné una nueva.';
+  const hist = (S.personal.followersHistory || []).filter((h) => +h.value > 0);
+  if (f.goal && f.current >= f.goal) pace = '¡Meta cumplida! Poné una nueva.';
+  else if (f.goal > f.current) {
+    const faltan = f.goal - f.current;
+    pace = `Te faltan <b>${faltan.toLocaleString('es-AR')}</b>.`;
+    if (f.deadline) {
+      const weeks = Math.max(1, Math.ceil((U.parseYmd(f.deadline) - U.parseYmd(U.today())) / (7 * 864e5)));
+      pace += ` Para llegar a tiempo: <b>+${Math.ceil(faltan / weeks).toLocaleString('es-AR')}</b> por semana.`;
+    }
+    if (hist.length >= 2) {
+      const a = hist[0];
+      const b = hist.at(-1);
+      const daysSpan = (U.parseYmd(b.date) - U.parseYmd(a.date)) / 864e5;
+      const gain = +b.value - +a.value;
+      if (daysSpan >= 3 && gain > 0) {
+        const perWeek = (gain / daysSpan) * 7;
+        const eta = U.addDays(U.today(), Math.ceil((faltan / perWeek) * 7));
+        pace += ` A tu ritmo actual (<b>+${Math.round(perWeek).toLocaleString('es-AR')}</b> por semana) llegás el <b>${U.dayLabel(eta)} ${U.parseYmd(eta).getFullYear()}</b>.`;
+      } else if (daysSpan >= 3) pace += ' Con tu ritmo actual no estás creciendo: revisá qué videos funcionaron.';
+    } else pace += ' Actualizá los seguidores cada semana y te calculo cuándo llegás.';
+  }
 
   const active = S.brands.filter((b) => b.active !== false);
   const brandMoney = active
@@ -439,26 +465,24 @@ function viewMetas() {
   <section class="card" style="--c:#B8FF3C">
     <h3 class="tag">Marca personal</h3>
     ${field('Nombre', 'personal.name')}
-    <div class="row">${field('Videos por semana', 'personal.videosPerWeek', { type: 'number', numeric: true })}${field(
-      'Min. por video',
-      'personal.minPerVideo',
-      { type: 'number', numeric: true },
+    <div class="row">${field('Videos por semana', 'personal.videosPerWeek', { type: 'number', numeric: true, hint: `= ${Math.ceil((+S.personal.videosPerWeek || 0) / 7)} publicaciones por día` })}${prioSelect(
+      'personal.priority',
     )}</div>
-    <small class="muted">${learnInfo('personal', S.personal.minPerVideo)}</small>
-    ${prioSelect('personal.priority')}
   </section>
 
+  ${timesCard()}
+
   <section class="card">
-    <h3>Seguidores (Instagram + TikTok)</h3>
+    <h3>Seguidores de Instagram</h3>
     <div class="big-num">${(+f.current || 0).toLocaleString('es-AR')} <small>/ ${(+f.goal || 0).toLocaleString('es-AR')}</small></div>
     <div class="bar thick"><i style="width:${fPct}%"></i></div>
     ${pace ? `<p class="note">${pace}</p>` : ''}
-    <div class="row">${field('Seguidores hoy (total)', 'personal.followers.current', { type: 'number', numeric: true })}${field(
+    <div class="row">${field('Seguidores hoy', 'personal.followers.current', { type: 'number', numeric: true })}${field(
       'Meta',
       'personal.followers.goal',
       { type: 'number', numeric: true },
     )}</div>
-    ${field('Fecha para llegar', 'personal.followers.deadline', { type: 'date' })}
+    ${field('Fecha para llegar (opcional)', 'personal.followers.deadline', { type: 'date' })}
   </section>
 
   <section class="card" style="--c:#22D3EE">
@@ -469,8 +493,9 @@ function viewMetas() {
       'producer.presencialHours',
       { type: 'number', numeric: true, hint: '0 = no hay' },
     )}</div>
+    ${field('Guiones e ideas para sus videos (h por semana)', 'producer.prepHours', { type: 'number', numeric: true, hint: 'Va en tus días de guiones' })}
     <label class="field"><span>Día de la jornada presencial</span><select data-bind="producer.presencialDow" data-num>
-      <option value="-1" ${+S.producer.presencialDow < 0 ? 'selected' : ''}>Que la app elija el mejor día</option>
+      <option value="-1" ${+S.producer.presencialDow < 0 ? 'selected' : ''}>Cambia: que la app elija el mejor día</option>
       ${[1, 2, 3, 4, 5, 6, 0].map((d) => `<option value="${d}" ${+S.producer.presencialDow === d ? 'selected' : ''}>${U.DAY_NAMES[d]}</option>`).join('')}
     </select></label>
     <div class="row">${field(`Pago mensual (${esc(cur)})`, 'producer.payMonthly', { type: 'number', numeric: true, hint: `≈ ${money(prodPay)} por semana` })}${prioSelect(
@@ -479,10 +504,35 @@ function viewMetas() {
   </section>`;
 }
 
+const STAGE_LABEL = { metricas: 'Revisar métricas', guion: 'Guion / idea', grabar: 'Grabar', editar: 'Editar', subir: 'Subir', publicar: 'Publicar' };
+
+function timesCard() {
+  const row = (area, st) => {
+    const lk = `${area}:${st}`;
+    const l = S.learn[lk];
+    const label = st === 'metricas' ? `${STAGE_LABEL[st]} (min${area === 'ugc' ? ' por marca' : ''})` : `${STAGE_LABEL[st]} (min/video)`;
+    return field(label, `workflow.${area}.${st}`, {
+      type: 'number',
+      numeric: true,
+      hint: l ? `Real: <b>${Math.round(l.est)} min</b> (${l.n} reg.)` : '',
+    });
+  };
+  const grid = (area, stages) => `<div class="tgrid">${stages.map((st) => row(area, st)).join('')}</div>`;
+  return `<section class="card">
+    <h3>Tiempos por etapa</h3>
+    <p class="muted small">Cuanto mejor tengas el guion, más rápido grabás y editás. Cuando cronometrás, la app usa tu tiempo real; si cambiás un número, vuelve a empezar desde el tuyo.</p>
+    <h4 style="--c:var(--pink)">UGC</h4>${grid('ugc', ['metricas', 'guion', 'grabar', 'editar', 'subir'])}
+    <h4 style="--c:var(--lime)">${esc(S.personal.name)}</h4>${grid('personal', ['metricas', 'guion', 'grabar', 'editar', 'publicar'])}
+  </section>`;
+}
+
 function brandStats(b) {
   const pay = P.brandPay(b, +b.videosPerWeek || 0, (+b.viewsPerVideo || 0) * (+b.videosPerWeek || 0));
   const per = +b.videosPerWeek ? pay.total / +b.videosPerWeek : 0;
-  const mins = P.buildItems(S, ui.week).find((i) => i.key === 'ugc:' + b.id)?.perUnit ?? +b.minPerVideo;
+  const its = P.buildItems(S, ui.week);
+  const mins =
+    ['guion', 'grabar', 'editar', 'subir'].reduce((s, st) => s + (its.find((i) => i.key === `ugc:${b.id}:${st}`)?.perUnit ?? +S.workflow.ugc[st] ?? 0), 0) +
+    (+S.workflow.ugc.metricas || 0) / Math.max(1, +b.videosPerWeek || 1);
   const perHour = mins ? (per * 60) / mins : 0;
   return { pay, per, perHour, mins };
 }
@@ -502,7 +552,9 @@ function brandView(b, i, cur) {
     </div>
     <p class="terms"><b>Contrato:</b> ${esc(P.contractText(b, cur))}</p>
     ${b.contractNotes ? `<p class="terms notes">${esc(b.contractNotes)}</p>` : ''}
-    <p class="muted small">Estimado con ${(+b.viewsPerVideo || 0).toLocaleString('es-AR')} reproducciones por video y ${Math.round(st.mins)} min por video.</p>
+    <p class="muted small">Estimado con ${(+b.viewsPerVideo || 0).toLocaleString('es-AR')} reproducciones por video y ${Math.round(
+      st.mins,
+    )} min por video (guion + grabar + editar + subir). Subís hasta ${b.maxUploadsPerDay} por día.</p>
     <div class="brand-actions">
       ${b.contractUrl ? `<a class="chip-btn" href="${esc(b.contractUrl)}" target="_blank" rel="noopener">Ver contrato ›</a>` : ''}
       <button class="chip-btn" data-action="brand-edit" data-id="${b.id}">Editar</button>
@@ -518,11 +570,10 @@ function brandEdit(b, i) {
     <div class="card-top"><button class="swatch" data-action="brand-color" data-i="${i}" aria-label="Cambiar color"></button><h3>Editar marca</h3></div>
     ${field('Nombre', `brands.${i}.name`)}
     <div class="row">${field('Videos por semana', `brands.${i}.videosPerWeek`, { type: 'number', numeric: true })}${field(
-      'Min. por video',
-      `brands.${i}.minPerVideo`,
-      { type: 'number', numeric: true },
+      'Máx. subidas por día',
+      `brands.${i}.maxUploadsPerDay`,
+      { type: 'number', numeric: true, hint: 'Para no parecer spam' },
     )}</div>
-    <small class="muted">${learnInfo('ugc:' + b.id, b.minPerVideo)}</small>
     <h4>Contrato</h4>
     <div class="row">${field('Te pagan (US$)', `brands.${i}.payAmount`, { type: 'number', numeric: true })}${field('cada cuántos videos', `brands.${i}.payEvery`, {
       type: 'number',
@@ -608,6 +659,20 @@ function boardPicker() {
   return html + `</section>`;
 }
 
+function ugcCycleText() {
+  const dl = +S.workflow.ugcDeadlineDow;
+  const p = (d) => (d + 6) % 7;
+  const names = (fromPos, toPos) => {
+    const list = [1, 2, 3, 4, 5, 6, 0].filter((d) => p(d) >= fromPos && p(d) <= toPos).map((d) => U.DAY_SHORT[d]);
+    return list.length > 1 ? `${list[0]} a ${list.at(-1)}` : list[0] || '—';
+  };
+  const dlp = p(dl);
+  return `<p class="note">Ciclo UGC: <b>grabás ${dlp < 6 ? names(dlp + 1, 6) : names(0, dlp)}</b> (para la semana siguiente), <b>editás ${names(
+    0,
+    Math.max(0, dlp - 2),
+  )}</b> y <b>subís ${names(0, dlp)}</b> con tope diario. Así te sacás UGC de encima temprano y el resto de la semana es para tu marca.</p>`;
+}
+
 // ---------- vista AJUSTES ----------
 function viewAjustes() {
   const tr = S.trello;
@@ -641,6 +706,23 @@ function viewAjustes() {
         )}"></label>`,
       )
       .join('')}</div>
+  </section>
+
+  <section class="card">
+    <h3>Tu semana tipo</h3>
+    <p class="muted small">Días fuertes de guiones: ahí van las métricas de la semana pasada, los guiones de UGC y de ${esc(
+      S.personal.name,
+    )} y las ideas para ${esc(S.producer.name)}.</p>
+    <div class="daypick">${[1, 2, 3, 4, 5, 6, 0]
+      .map(
+        (d) =>
+          `<button class="${(S.workflow.scriptDays || []).map(Number).includes(d) ? 'on' : ''}" data-action="toggle-scriptday" data-d="${d}">${U.DAY_SHORT[d]}</button>`,
+      )
+      .join('')}</div>
+    <label class="field"><span>Último día para subir UGC</span><select data-bind="workflow.ugcDeadlineDow" data-num>${[1, 2, 3, 4, 5, 6, 0]
+      .map((d) => `<option value="${d}" ${+S.workflow.ugcDeadlineDow === d ? 'selected' : ''}>${U.DAY_NAMES[d]}</option>`)
+      .join('')}</select></label>
+    ${ugcCycleText()}
   </section>
 
   <section class="card">
@@ -966,6 +1048,14 @@ document.addEventListener('click', async (e) => {
       commit();
       break;
     }
+    case 'toggle-scriptday': {
+      const d = +b.dataset.d;
+      const cur = (S.workflow.scriptDays || []).map(Number);
+      S.workflow.scriptDays = cur.includes(d) ? cur.filter((x) => x !== d) : [...cur, d];
+      markStale(S, U.mondayOf(t));
+      commit();
+      break;
+    }
     case 'cat':
       ui.cat = b.dataset.cat;
       render();
@@ -1040,11 +1130,10 @@ document.addEventListener('change', async (e) => {
   if (path.startsWith('trello.')) v = String(v).trim();
   setPath(S, path, v);
 
-  const mBrand = path.match(/^brands\.(\d+)\.minPerVideo$/);
-  if (mBrand) delete S.learn['ugc:' + S.brands[+mBrand[1]].id];
-  if (path === 'personal.minPerVideo') delete S.learn.personal;
+  const mStage = path.match(/^workflow\.(ugc|personal)\.(\w+)$/);
+  if (mStage) delete S.learn[`${mStage[1]}:${mStage[2]}`];
   if (path === 'personal.followers.current') S.personal.followersHistory.push({ date: U.today(), value: v });
-  if (/^(brands\.\d+\.(videosPerWeek|minPerVideo|priority|active)|personal\.(videosPerWeek|minPerVideo|priority)|producer\.(hoursPerWeek|presencialHours|presencialDow|priority)|settings\.hoursPerDay)/.test(path))
+  if (/^(workflow|brands\.\d+\.(videosPerWeek|maxUploadsPerDay|active)|personal\.(videosPerWeek|priority)|producer\.(hoursPerWeek|presencialHours|presencialDow|prepHours|priority)|settings\.hoursPerDay)/.test(path))
     markStale(S, U.mondayOf(U.today()));
   if (path === 'trello.key' || path === 'trello.token') {
     Object.assign(S.trello, { boardId: '', boardName: '', cache: null });

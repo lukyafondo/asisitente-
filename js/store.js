@@ -17,11 +17,17 @@ export function defaults() {
       hoursPerDay: { 0: 6, 1: 6, 2: 6, 3: 6, 4: 6, 5: 6, 6: 6 },
     },
     brands: [1, 2, 3].map((n, i) => newBrand({ name: `Marca ${n}`, color: BRAND_COLORS[i] })),
+    // Semana tipo: minutos por video en cada etapa (se ajustan solos con tus registros).
+    workflow: {
+      scriptDays: [5, 6], // días fuertes de guiones y métricas (0 = domingo)
+      ugcDeadlineDow: 4, // último día para subir UGC (jueves)
+      ugc: { metricas: 15, guion: 3, grabar: 3, editar: 10, subir: 2 }, // metricas: por marca
+      personal: { metricas: 30, guion: 10, grabar: 5, editar: 15, publicar: 2 },
+    },
     personal: {
       name: 'Luky a Fondo',
       videosPerWeek: 35,
-      minPerVideo: 30,
-      priority: 2,
+      priority: 1,
       followers: { current: 0, goal: 0, deadline: '' },
       followersHistory: [],
     },
@@ -30,6 +36,7 @@ export function defaults() {
       hoursPerWeek: 3, // horas desde casa, repartidas en la semana
       presencialHours: 6, // jornada presencial (va entera en un solo día)
       presencialDow: -1, // día fijo de la jornada (0 = domingo) o -1 = que lo elija la app
+      prepHours: 2, // guiones e ideas para los videos con el productor
       payMonthly: 0,
       priority: 1,
     },
@@ -60,8 +67,7 @@ export function newBrand(over = {}) {
     virality: 'media',
     contractNotes: '',
     contractUrl: '',
-    minPerVideo: 20,
-    priority: 1,
+    maxUploadsPerDay: 3, // para que TikTok/Instagram no lo tomen como spam
     ...over,
   };
 }
@@ -117,6 +123,7 @@ export function applyConfig(S, cfg) {
   if (cfg.settings) Object.assign(S.settings, cfg.settings);
   if (cfg.personal) Object.assign(S.personal, cfg.personal);
   if (cfg.producer) Object.assign(S.producer, cfg.producer);
+  if (cfg.workflow) S.workflow = { ...S.workflow, ...cfg.workflow, ugc: { ...S.workflow.ugc, ...cfg.workflow.ugc }, personal: { ...S.workflow.personal, ...cfg.workflow.personal } };
   if (Array.isArray(cfg.brands)) S.brands = cfg.brands.map((b, i) => newBrand({ color: BRAND_COLORS[i % BRAND_COLORS.length], ...b }));
   for (const plan of Object.values(S.plans)) plan.stale = true;
   return normalize(S);
